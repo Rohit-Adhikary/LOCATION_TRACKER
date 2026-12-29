@@ -1,5 +1,9 @@
 package com.pathtrace.tracker.ui
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -12,15 +16,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -35,6 +39,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -44,7 +50,16 @@ import com.pathtrace.tracker.analytics.DailyTravelSummary
 import com.pathtrace.tracker.analytics.PlaceVisitAggregate
 import com.pathtrace.tracker.analytics.TimelineEntry
 import com.pathtrace.tracker.analytics.TravelAnalytics
+import com.pathtrace.tracker.ui.components.ColoredMetricTile
+import com.pathtrace.tracker.ui.components.GlassCard
+import com.pathtrace.tracker.ui.components.GradientHeroCard
+import com.pathtrace.tracker.ui.components.HeroMetricPill
+import com.pathtrace.tracker.ui.components.RatioProgressBar
+import com.pathtrace.tracker.ui.components.SectionHeader
+import com.pathtrace.tracker.ui.components.StatusPill
+import com.pathtrace.tracker.ui.theme.BrandColors
 import com.pathtrace.tracker.util.Formatters
+import java.util.Locale
 
 @Composable
 fun InsightsTabScreen(viewModel: MainViewModel) {
@@ -64,8 +79,8 @@ fun InsightsTabScreen(viewModel: MainViewModel) {
             .fillMaxSize()
             .statusBarsPadding()
             .padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(top = 14.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
             Row(
@@ -75,75 +90,62 @@ fun InsightsTabScreen(viewModel: MainViewModel) {
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Travel Insights",
+                        text = "Insights",
                         style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.ExtraBold
                     )
                     Text(
-                        text = "Daily travel time, stayed places & path details",
+                        text = "Your daily movement & stays",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (sbSession.isSignedIn) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant
+                StatusPill(
+                    text = when {
+                        !sbSession.isSignedIn -> "Local Only"
+                        syncStatus.isSyncing -> "Syncing"
+                        unsyncedCount > 0 -> "$unsyncedCount Pending"
+                        else -> "Cloud Synced"
                     },
-                    modifier = Modifier.clickable {
-                        if (sbSession.isSignedIn) {
-                            viewModel.syncNowToSupabase()
-                        } else {
-                            viewModel.selectTab(AppTab.SETTINGS)
-                        }
+                    dotColor = when {
+                        !sbSession.isSignedIn -> BrandColors.SlateMuted
+                        syncStatus.isSyncing -> BrandColors.Cyan
+                        unsyncedCount > 0 -> BrandColors.Amber
+                        else -> BrandColors.Emerald
+                    },
+                    pulsing = syncStatus.isSyncing,
+                    onClick = {
+                        if (sbSession.isSignedIn) viewModel.syncNowToSupabase()
+                        else viewModel.selectTab(AppTab.SETTINGS)
                     }
-                ) {
-                    Text(
-                        text = when {
-                            !sbSession.isSignedIn -> "Cloud Off"
-                            syncStatus.isSyncing -> "Syncing..."
-                            unsyncedCount > 0 -> "$unsyncedCount Pending"
-                            else -> "Synced"
-                        },
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (sbSession.isSignedIn) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                    )
-                }
+                )
             }
         }
 
-        // Day navigator
+        // Sleek Day Picker Pill
         item {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
+            GlassCard(cornerRadius = 18.dp, elevation = 1.dp) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     TextButton(onClick = { viewModel.shiftInsightsDate(-1) }) {
-                        Text("‹ Prev")
+                        Text("‹ Prev", fontWeight = FontWeight.Bold)
                     }
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.clickable { viewModel.resetInsightsToToday() }
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { viewModel.resetInsightsToToday() }
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
                     ) {
                         Text(
                             text = TravelAnalytics.prettyDateLabel(state.selectedDateKey),
                             style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.ExtraBold
                         )
                         Text(
                             text = state.selectedDateKey,
@@ -155,49 +157,68 @@ fun InsightsTabScreen(viewModel: MainViewModel) {
                         enabled = state.selectedDateKey < todayKey,
                         onClick = { viewModel.shiftInsightsDate(1) }
                     ) {
-                        Text("Next ›")
+                        Text("Next ›", fontWeight = FontWeight.Bold)
                     }
                 }
             }
         }
 
-        // Hero stats for the selected day
+        // Vibrant Gradient Hero Card
         item {
-            Card(
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
+            GradientHeroCard {
+                Text(
+                    text = "${TravelAnalytics.prettyDateLabel(state.selectedDateKey).uppercase()} DISTANCE",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.8f),
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = Formatters.formatDistance(selected?.totalDistanceMeters ?: 0.0),
+                    style = MaterialTheme.typography.displaySmall,
+                    color = Color.White
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
                     Text(
-                        text = "${TravelAnalytics.prettyDateLabel(state.selectedDateKey)} Summary",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                        text = "Travel ${Formatters.formatDuration(selected?.movingDurationMs ?: 0L)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = BrandColors.CyanBright,
+                        fontWeight = FontWeight.Bold
                     )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        InsightBigMetric("Distance", Formatters.formatDistance(selected?.totalDistanceMeters ?: 0.0))
-                        InsightBigMetric("Travel Time", Formatters.formatDuration(selected?.movingDurationMs ?: 0L))
-                        InsightBigMetric("Stay Time", Formatters.formatDuration(selected?.stoppedDurationMs ?: 0L))
-                    }
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        InsightSmallMetric("Trips", "${selected?.sessionCount ?: 0}")
-                        InsightSmallMetric("Avg Speed", Formatters.formatSpeed(selected?.avgSpeedMps ?: 0f))
-                        InsightSmallMetric("Max Speed", Formatters.formatSpeed(selected?.maxSpeedMps ?: 0f))
-                        InsightSmallMetric("GPS / Cache", "${selected?.pointCount ?: 0} / ${selected?.cachedHitCount ?: 0}")
-                    }
+                    Text(
+                        text = "Stayed ${Formatters.formatDuration(selected?.stoppedDurationMs ?: 0L)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color(0xFFFDE68A),
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                RatioProgressBar(
+                    firstValue = selected?.movingDurationMs ?: 0L,
+                    secondValue = selected?.stoppedDurationMs ?: 0L,
+                    firstColor = BrandColors.CyanBright,
+                    secondColor = BrandColors.Amber
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    HeroMetricPill("Trips", "${selected?.sessionCount ?: 0}", Modifier.weight(1f))
+                    HeroMetricPill("Avg Spd", Formatters.formatSpeed(selected?.avgSpeedMps ?: 0f), Modifier.weight(1f))
+                    HeroMetricPill("Max Spd", Formatters.formatSpeed(selected?.maxSpeedMps ?: 0f), Modifier.weight(1f))
+                    HeroMetricPill("Cache", "${selected?.cachedHitCount ?: 0}", Modifier.weight(1f))
                 }
             }
         }
 
-        // 7-day travel bar chart
+        // Animated 7-Day Gradient Bar Chart
         item {
             WeeklyTravelChartCard(
                 summaries = state.weeklySummaries,
@@ -206,105 +227,104 @@ fun InsightsTabScreen(viewModel: MainViewModel) {
             )
         }
 
-        // All-time quick recap
+        // 2x2 All-Time Colored Accent Grid
         item {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column {
-                        Text("All-Time Distance", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(Formatters.formatDistance(state.totalAllTimeDistanceMeters), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    }
-                    Column {
-                        Text("All Travel", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(Formatters.formatDuration(state.totalAllTimeMovingMs), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    }
-                    Column {
-                        Text("All Stays", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(Formatters.formatDuration(state.totalAllTimeStoppedMs), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    }
-                    Column {
-                        Text("Trips", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("${state.totalAllTimeTrips}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    }
+            SectionHeader(title = "All-Time Overview")
+            Spacer(modifier = Modifier.height(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    ColoredMetricTile("Total Distance", Formatters.formatDistance(state.totalAllTimeDistanceMeters), BrandColors.Teal, Modifier.weight(1f))
+                    ColoredMetricTile("Total Trips", "${state.totalAllTimeTrips}", BrandColors.Cyan, Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    ColoredMetricTile("Time Traveling", Formatters.formatDuration(state.totalAllTimeMovingMs), BrandColors.Violet, Modifier.weight(1f))
+                    ColoredMetricTile("Time Staying", Formatters.formatDuration(state.totalAllTimeStoppedMs), BrandColors.Amber, Modifier.weight(1f))
                 }
             }
         }
 
-        // Places stayed
+        // Places Where You Stayed
         item {
-            Text(
-                text = "Places Where You Stayed",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(top = 4.dp)
+            SectionHeader(
+                title = "Places You Stayed",
+                subtitle = "Tap any detected stop to name it (e.g. Home, Campus)"
             )
         }
 
         if (state.placeVisits.isEmpty()) {
             item {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant
-                ) {
-                    Text(
-                        text = "No stay episodes detected yet. Keep tracking while resting or staying at a location for 1+ minute—PathTrace automatically tracks how long and how many times you stay there.",
-                        modifier = Modifier.padding(14.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                GlassCard(cornerRadius = 18.dp, elevation = 0.dp) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(BrandColors.Amber.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(12.dp)
+                                    .background(BrandColors.Amber, CircleShape)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = "Stay anywhere for 1+ minute while tracking and PathTrace will automatically record visit counts and dwell duration.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         } else {
-            items(state.placeVisits, key = { it.key }) { place ->
+            itemsIndexed(state.placeVisits, key = { _, p -> p.key }) { idx, place ->
                 PlaceStayCard(
                     place = place,
+                    accent = when (idx % 3) {
+                        0 -> BrandColors.Emerald
+                        1 -> BrandColors.Amber
+                        else -> BrandColors.Violet
+                    },
                     onNameClick = {
                         placeToName = place
                         placeNameInput = if (place.isNamed) place.name else ""
                     },
-                    onShowMap = {
-                        viewModel.focusLocationOnMap(place.centerLat, place.centerLon, place.name)
-                    }
+                    onShowMap = { viewModel.focusLocationOnMap(place.centerLat, place.centerLon, place.name) }
                 )
             }
         }
 
-        // Chronological daily timeline
+        // Arc-style Vertical Daily Timeline
         item {
-            Text(
-                text = "Timeline • ${TravelAnalytics.prettyDateLabel(state.selectedDateKey)}",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(top = 6.dp)
+            SectionHeader(
+                title = "Daily Timeline",
+                subtitle = TravelAnalytics.prettyDateLabel(state.selectedDateKey)
             )
         }
 
         if (state.dayTimeline.isEmpty()) {
             item {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant
-                ) {
+                GlassCard(cornerRadius = 18.dp, elevation = 0.dp) {
                     Text(
-                        text = "No trips or stays recorded on ${state.selectedDateKey}.",
-                        modifier = Modifier.padding(14.dp),
+                        text = "No trips or stays recorded on ${state.selectedDateKey} yet.",
+                        modifier = Modifier.padding(16.dp),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
         } else {
-            items(state.dayTimeline, key = { "${it::class.simpleName}-${it.sortTimeMs}" }) { entry ->
-                TimelineEntryCard(
+            itemsIndexed(
+                state.dayTimeline,
+                key = { _, e -> "${e::class.simpleName}-${e.sortTimeMs}" }
+            ) { idx, entry ->
+                TimelineRailItem(
                     entry = entry,
+                    isLast = idx == state.dayTimeline.lastIndex,
                     onOpenSession = { sessionId -> viewModel.viewSessionOnMap(sessionId) },
                     onFocusPlace = { lat, lon, label -> viewModel.focusLocationOnMap(lat, lon, label) }
                 )
@@ -315,7 +335,7 @@ fun InsightsTabScreen(viewModel: MainViewModel) {
     placeToName?.let { place ->
         AlertDialog(
             onDismissRequest = { placeToName = null },
-            title = { Text(if (place.isNamed) "Rename Saved Place" else "Name This Place") },
+            title = { Text(if (place.isNamed) "Rename Place" else "Name This Place") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
@@ -327,7 +347,8 @@ fun InsightsTabScreen(viewModel: MainViewModel) {
                         value = placeNameInput,
                         onValueChange = { placeNameInput = it },
                         singleLine = true,
-                        label = { Text("e.g. Home, Campus, Office") }
+                        shape = RoundedCornerShape(14.dp),
+                        label = { Text("Home, RUET, Office...") }
                     )
                 }
             },
@@ -342,49 +363,9 @@ fun InsightsTabScreen(viewModel: MainViewModel) {
                         )
                         placeToName = null
                     }
-                ) {
-                    Text("Save")
-                }
+                ) { Text("Save") }
             },
-            dismissButton = {
-                TextButton(onClick = { placeToName = null }) {
-                    Text("Cancel")
-                }
-            }
-        )
-    }
-}
-
-@Composable
-private fun InsightBigMetric(label: String, value: String) {
-    Column {
-        Text(
-            text = value,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onPrimaryContainer
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-        )
-    }
-}
-
-@Composable
-private fun InsightSmallMetric(label: String, value: String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(
-            text = value,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onPrimaryContainer
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
+            dismissButton = { TextButton(onClick = { placeToName = null }) { Text("Cancel") } }
         )
     }
 }
@@ -396,61 +377,84 @@ private fun WeeklyTravelChartCard(
     onSelectDay: (String) -> Unit
 ) {
     val maxDist = (summaries.maxOfOrNull { it.totalDistanceMeters } ?: 0.0).coerceAtLeast(100.0)
-    Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Text(
-                text = "7-Day Distance Breakdown",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold
-            )
-            Spacer(modifier = Modifier.height(10.dp))
+    GlassCard(cornerRadius = 20.dp, elevation = 2.dp) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "7-Day Activity",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Tap a day",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(modifier = Modifier.height(14.dp))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(108.dp),
+                    .height(122.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Bottom
             ) {
                 for (day in summaries) {
-                    val ratio = (day.totalDistanceMeters / maxDist).toFloat().coerceIn(0.05f, 1f)
+                    val ratio = (day.totalDistanceMeters / maxDist).toFloat().coerceIn(0.08f, 1f)
+                    val targetHeight = (74f * ratio).dp
+                    val animatedHeight by animateDpAsState(
+                        targetValue = targetHeight,
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        label = "barHeight"
+                    )
                     val isSelected = day.dateKey == selectedDateKey
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .clickable { onSelectDay(day.dateKey) }
                             .padding(vertical = 4.dp)
                     ) {
                         Text(
-                            text = if (day.totalDistanceMeters >= 1000.0) {
-                                "${"%.1f".format(java.util.Locale.US, day.totalDistanceMeters / 1000.0)}k"
-                            } else if (day.totalDistanceMeters > 0.0) {
-                                "${day.totalDistanceMeters.toInt()}"
-                            } else "",
+                            text = when {
+                                day.totalDistanceMeters >= 1000.0 -> "${"%.1f".format(Locale.US, day.totalDistanceMeters / 1000.0)}k"
+                                day.totalDistanceMeters > 0.0 -> "${day.totalDistanceMeters.toInt()}"
+                                else -> "·"
+                            },
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1
                         )
-                        Spacer(modifier = Modifier.height(4.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
                         Box(
                             modifier = Modifier
-                                .width(20.dp)
-                                .height((60f * ratio).dp)
-                                .clip(RoundedCornerShape(6.dp))
+                                .width(22.dp)
+                                .height(animatedHeight)
+                                .clip(RoundedCornerShape(999.dp))
                                 .background(
-                                    if (isSelected) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+                                    if (isSelected) {
+                                        Brush.verticalGradient(listOf(BrandColors.CyanBright, BrandColors.TealDeep))
+                                    } else {
+                                        Brush.verticalGradient(
+                                            listOf(
+                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
+                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                            )
+                                        )
+                                    }
                                 )
                         )
-                        Spacer(modifier = Modifier.height(4.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = day.label,
                             style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
                             color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -463,19 +467,35 @@ private fun WeeklyTravelChartCard(
 @Composable
 private fun PlaceStayCard(
     place: PlaceVisitAggregate,
+    accent: Color,
     onNameClick: () -> Unit,
     onShowMap: () -> Unit
 ) {
-    Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    GlassCard(
+        cornerRadius = 20.dp,
+        elevation = 2.dp,
+        borderColor = accent.copy(alpha = 0.22f)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .background(accent.copy(alpha = 0.15f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = place.name.take(1).uppercase(),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = accent
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = place.name,
@@ -492,27 +512,28 @@ private fun PlaceStayCard(
                     )
                 }
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer
+                    shape = RoundedCornerShape(999.dp),
+                    color = accent.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.28f))
                 ) {
                     Text(
-                        text = "${place.visitCount} visits",
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        text = "${place.visitCount}× visits",
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                         style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                        fontWeight = FontWeight.Bold,
+                        color = accent
                     )
                 }
             }
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(10.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "Total Stay: ${Formatters.formatDuration(place.totalDurationMs)}",
+                    text = "Total: ${Formatters.formatDuration(place.totalDurationMs)}",
                     style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.Bold
                 )
                 Text(
                     text = "Selected day: ${Formatters.formatDuration(place.selectedDayDurationMs)}",
@@ -520,107 +541,147 @@ private fun PlaceStayCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = onNameClick,
+                    shape = RoundedCornerShape(12.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                ) {
-                    Text(if (place.isNamed) "Rename" else "Name Place")
-                }
-                TextButton(onClick = onShowMap) {
-                    Text("Show on Map")
-                }
+                ) { Text(if (place.isNamed) "Rename" else "Name Place") }
+                TextButton(onClick = onShowMap) { Text("Show on Map") }
             }
         }
     }
 }
 
 @Composable
-private fun TimelineEntryCard(
+private fun TimelineRailItem(
     entry: TimelineEntry,
+    isLast: Boolean,
     onOpenSession: (Long) -> Unit,
     onFocusPlace: (Double, Double, String) -> Unit
 ) {
-    when (entry) {
-        is TimelineEntry.Stay -> {
-            Card(
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)),
+    val dotColor = when (entry) {
+        is TimelineEntry.Stay -> BrandColors.Amber
+        is TimelineEntry.Travel -> BrandColors.Teal
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.width(24.dp)
+        ) {
+            Spacer(modifier = Modifier.height(14.dp))
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onFocusPlace(entry.centerLat, entry.centerLon, entry.placeName) }
+                    .size(16.dp)
+                    .clip(CircleShape)
+                    .background(dotColor.copy(alpha = 0.22f)),
+                contentAlignment = Alignment.Center
             ) {
-                Row(
+                Box(modifier = Modifier.size(8.dp).background(dotColor, CircleShape))
+            }
+            if (!isLast) {
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Stayed • ${entry.placeName}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "${Formatters.formatTimeOnlyLocal(entry.arrivedAtUtcMs)} – ${Formatters.formatTimeOnlyLocal(entry.departedAtUtcMs)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Text(
-                        text = Formatters.formatDuration(entry.durationMs),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.secondary
-                    )
-                }
+                        .width(2.dp)
+                        .height(48.dp)
+                        .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                )
             }
         }
-        is TimelineEntry.Travel -> {
-            Card(
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onOpenSession(entry.sessionId) }
-            ) {
-                Row(
+        Spacer(modifier = Modifier.width(8.dp))
+
+        when (entry) {
+            is TimelineEntry.Stay -> {
+                GlassCard(
+                    cornerRadius = 16.dp,
+                    elevation = 0.dp,
+                    borderColor = BrandColors.Amber.copy(alpha = 0.28f),
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                        .weight(1f)
+                        .clickable { onFocusPlace(entry.centerLat, entry.centerLon, entry.placeName) }
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Traveled • ${entry.title}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "${Formatters.formatTimeOnlyLocal(entry.startTimeUtcMs)} – ${Formatters.formatTimeOnlyLocal(entry.endTimeUtcMs)} • Avg ${Formatters.formatSpeed(entry.avgSpeedMps)} • ${entry.pointCount} pts",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(13.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Stayed • ${entry.placeName}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "${Formatters.formatTimeOnlyLocal(entry.arrivedAtUtcMs)} – ${Formatters.formatTimeOnlyLocal(entry.departedAtUtcMs)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = BrandColors.Amber.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = Formatters.formatDuration(entry.durationMs),
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFB45309)
+                            )
+                        }
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(
-                            text = Formatters.formatDistance(entry.distanceMeters),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = Formatters.formatDuration(entry.durationMs),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                }
+            }
+            is TimelineEntry.Travel -> {
+                GlassCard(
+                    cornerRadius = 16.dp,
+                    elevation = 1.dp,
+                    borderColor = BrandColors.Teal.copy(alpha = 0.28f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { onOpenSession(entry.sessionId) }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(13.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = entry.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${Formatters.formatTimeOnlyLocal(entry.startTimeUtcMs)} – ${Formatters.formatTimeOnlyLocal(entry.endTimeUtcMs)} • ${Formatters.formatSpeed(entry.avgSpeedMps)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = Formatters.formatDistance(entry.distanceMeters),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = Formatters.formatDuration(entry.durationMs),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }

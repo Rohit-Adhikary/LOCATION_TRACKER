@@ -114,7 +114,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val allPoints: StateFlow<List<LocationPointEntity>> = repository.allPoints
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    private val savedPlaces: StateFlow<List<SavedPlaceEntity>> = repository.places
+    val savedPlaces: StateFlow<List<SavedPlaceEntity>> = repository.places
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val stayEpisodes: StateFlow<List<StayEpisodeEntity>> = repository.stays
@@ -248,7 +248,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         name: String,
         centerLat: Double,
         centerLon: Double,
-        existingPlaceId: Long?
+        existingPlaceId: Long?,
+        radiusMeters: Float = 50f
     ) {
         if (name.isBlank()) return
         viewModelScope.launch {
@@ -256,6 +257,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 name = name,
                 centerLat = centerLat,
                 centerLon = centerLon,
+                radiusMeters = radiusMeters,
                 existingId = existingPlaceId
             )
             repository.assignPlaceToMatchingStays(saved)
@@ -263,6 +265,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (supabaseSession.value.isSignedIn) {
                 syncManager.pushAllUnsynced()
             }
+        }
+    }
+
+    fun deleteSavedPlace(placeId: Long) {
+        viewModelScope.launch {
+            repository.deletePlace(placeId)
+            _statusMessage.value = "Saved place removed"
         }
     }
 
