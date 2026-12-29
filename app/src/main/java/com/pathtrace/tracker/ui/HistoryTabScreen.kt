@@ -62,6 +62,7 @@ fun HistoryTabScreen(viewModel: MainViewModel) {
     val sessions by viewModel.sessions.collectAsStateWithLifecycle()
     val timelineSession by viewModel.timelineSession.collectAsStateWithLifecycle()
     val timelinePoints by viewModel.timelinePoints.collectAsStateWithLifecycle()
+    val timelineDetail by viewModel.timelineSessionDetail.collectAsStateWithLifecycle()
 
     var renameTarget by remember { mutableStateOf<TrackingSessionEntity?>(null) }
     var renameText by remember { mutableStateOf("") }
@@ -167,6 +168,25 @@ fun HistoryTabScreen(viewModel: MainViewModel) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                timelineDetail?.let { detail ->
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Move ${Formatters.formatDuration(detail.movingDurationMs)}", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                            Text("Stay ${Formatters.formatDuration(detail.stoppedDurationMs)}", style = MaterialTheme.typography.labelSmall)
+                            Text("Avg ${Formatters.formatSpeed(detail.avgMovingSpeedMps)}", style = MaterialTheme.typography.labelSmall)
+                            Text("Max ${Formatters.formatSpeed(detail.maxSpeedMps)}", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
                 Spacer(modifier = Modifier.height(10.dp))
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

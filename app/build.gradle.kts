@@ -15,6 +15,20 @@ val localSigningProps = Properties().apply {
     }
 }
 
+val localSupabaseFile = File(System.getProperty("user.home"), ".pathtrace/supabase.properties")
+val localSupabaseProps = Properties().apply {
+    if (localSupabaseFile.exists()) {
+        localSupabaseFile.inputStream().use { load(it) }
+    }
+}
+
+val supabaseUrl: String = (System.getenv("SUPABASE_URL") ?: localSupabaseProps.getProperty("supabaseUrl") ?: "").trim()
+val supabasePublishableKey: String = (
+    System.getenv("SUPABASE_PUBLISHABLE_KEY")
+        ?: localSupabaseProps.getProperty("supabasePublishableKey")
+        ?: ""
+).trim()
+
 val releaseStorePath: String? =
     System.getenv("ANDROID_KEYSTORE_PATH") ?: localSigningProps.getProperty("storeFile")
 val releaseStorePassword: String? =
@@ -47,6 +61,8 @@ android {
 
         buildConfigField("String", "GITHUB_OWNER", "\"Rohit-Adhikary\"")
         buildConfigField("String", "GITHUB_REPO", "\"LOCATION_TRACKER\"")
+        buildConfigField("String", "SUPABASE_URL", "\"$supabaseUrl\"")
+        buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"$supabasePublishableKey\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

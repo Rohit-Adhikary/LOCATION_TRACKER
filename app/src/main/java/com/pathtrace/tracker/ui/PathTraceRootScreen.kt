@@ -44,6 +44,7 @@ fun PathTraceRootScreen(viewModel: MainViewModel) {
                 AppTab.entries.forEach { tab ->
                     val iconRes = when (tab) {
                         AppTab.MAP -> R.drawable.ic_nav_map
+                        AppTab.INSIGHTS -> R.drawable.ic_nav_insights
                         AppTab.HISTORY -> R.drawable.ic_nav_history
                         AppTab.SETTINGS -> R.drawable.ic_nav_settings
                     }
@@ -72,6 +73,7 @@ fun PathTraceRootScreen(viewModel: MainViewModel) {
         ) {
             when (selectedTab) {
                 AppTab.MAP -> MapTabScreen(viewModel = viewModel)
+                AppTab.INSIGHTS -> InsightsTabScreen(viewModel = viewModel)
                 AppTab.HISTORY -> HistoryTabScreen(viewModel = viewModel)
                 AppTab.SETTINGS -> SettingsTabScreen(viewModel = viewModel)
             }

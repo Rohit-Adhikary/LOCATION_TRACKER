@@ -13,31 +13,31 @@ enum class TrackingPreset(
     val maxAccuracyMeters: Float
 ) {
     HIGH_ACCURACY(
-        label = "High Accuracy",
-        description = "Best for walking, running, or tight routes",
+        label = "High Accuracy (2s)",
+        description = "Live 2-second GPS + cache updates for walking/running",
         minDisplacementMeters = 5f,
-        minIntervalMs = 3_000L,
+        minIntervalMs = 2_000L,
         maxAccuracyMeters = 20f
     ),
     BALANCED(
-        label = "Balanced",
-        description = "Great for daily commuting and city travel",
-        minDisplacementMeters = 10f,
-        minIntervalMs = 5_000L,
+        label = "Balanced (2s Cache)",
+        description = "Checks every 2s using cached position when still; saves battery & DB",
+        minDisplacementMeters = 8f,
+        minIntervalMs = 2_000L,
         maxAccuracyMeters = 25f
     ),
     BATTERY_SAVER(
         label = "Battery Saver",
         description = "Best for long road trips and all-day logging",
         minDisplacementMeters = 25f,
-        minIntervalMs = 15_000L,
+        minIntervalMs = 10_000L,
         maxAccuracyMeters = 40f
     ),
     CUSTOM(
         label = "Custom",
         description = "Your own displacement, interval, and accuracy thresholds",
         minDisplacementMeters = 8f,
-        minIntervalMs = 4_000L,
+        minIntervalMs = 2_000L,
         maxAccuracyMeters = 25f
     )
 }
@@ -56,17 +56,36 @@ enum class EnginePreference(val label: String, val subtitle: String) {
 data class TrackingConfig(
     val preset: TrackingPreset = TrackingPreset.BALANCED,
     val minDisplacementMeters: Float = 8f,
-    val minIntervalMs: Long = 4_000L,
+    val minIntervalMs: Long = 2_000L,
     val maxAccuracyMeters: Float = 25f,
     val maxRealisticSpeedMps: Float = 120f,
+    val stayRadiusMeters: Float = 40f,
+    val minStayDurationMs: Long = 60_000L,
     val enginePreference: EnginePreference = EnginePreference.AUTO
 )
+
+data class SupabaseSession(
+    val accessToken: String = "",
+    val refreshToken: String = "",
+    val expiresAtEpochSec: Long = 0L,
+    val userId: String = "",
+    val email: String = ""
+) {
+    val isSignedIn: Boolean
+        get() = accessToken.isNotBlank() && refreshToken.isNotBlank() && userId.isNotBlank()
+
+    fun isExpired(nowEpochSec: Long = System.currentTimeMillis() / 1000L): Boolean =
+        expiresAtEpochSec <= nowEpochSec + 60L
+}
 
 class TrackingPreferences(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private val _config = MutableStateFlow(loadConfig())
     val config: StateFlow<TrackingConfig> = _config.asStateFlow()
+
+    private val _supabaseSession = MutableStateFlow(loadSupabaseSession())
+    val supabaseSession: StateFlow<SupabaseSession> = _supabaseSession.asStateFlow()
 
     private fun loadConfig(): TrackingConfig {
         val presetName = prefs.getString(KEY_PRESET, TrackingPreset.BALANCED.name)
@@ -80,6 +99,44 @@ class TrackingPreferences(context: Context) {
             maxAccuracyMeters = prefs.getFloat(KEY_MAX_ACC, preset.maxAccuracyMeters),
             enginePreference = engine
         )
+    }
+
+    private fun loadSupabaseSession(): SupabaseSession {
+        return SupabaseSession(
+            accessToken = prefs.getString(KEY_SB_ACCESS_TOKEN, "").orEmpty(),
+            refreshToken = prefs.getString(KEY_SB_REFRESH_TOKEN, "").orEmpty(),
+            expiresAtEpochSec = prefs.getLong(KEY_SB_EXPIRES_AT, 0L),
+            userId = prefs.getString(KEY_SB_USER_ID, "").orEmpty(),
+            email = prefs.getString(KEY_SB_EMAIL, "").orEmpty()
+        )
+    }
+
+    fun saveSupabaseSession(session: SupabaseSession) {
+        prefs.edit()
+            .putString(KEY_SB_ACCESS_TOKEN, session.accessToken)
+            .putString(KEY_SB_REFRESH_TOKEN, session.refreshToken)
+            .putLong(KEY_SB_EXPIRES_AT, session.expiresAtEpochSec)
+            .putString(KEY_SB_USER_ID, session.userId)
+            .putString(KEY_SB_EMAIL, session.email)
+            .apply()
+        _supabaseSession.value = session
+    }
+
+    fun clearSupabaseSession() {
+        prefs.edit()
+            .remove(KEY_SB_ACCESS_TOKEN)
+            .remove(KEY_SB_REFRESH_TOKEN)
+            .remove(KEY_SB_EXPIRES_AT)
+            .remove(KEY_SB_USER_ID)
+            .remove(KEY_SB_EMAIL)
+            .apply()
+        _supabaseSession.value = SupabaseSession()
+    }
+
+    fun getLastSyncUtcMs(): Long = prefs.getLong(KEY_SB_LAST_SYNC, 0L)
+
+    fun setLastSyncUtcMs(epochMs: Long) {
+        prefs.edit().putLong(KEY_SB_LAST_SYNC, epochMs).apply()
     }
 
     fun applyPreset(preset: TrackingPreset) {
@@ -141,5 +198,12 @@ class TrackingPreferences(context: Context) {
         private const val KEY_MAX_ACC = "max_accuracy_m"
         private const val KEY_ENGINE = "engine_pref"
         private const val KEY_GITHUB_TOKEN = "github_token"
+
+        private const val KEY_SB_ACCESS_TOKEN = "sb_access_token"
+        private const val KEY_SB_REFRESH_TOKEN = "sb_refresh_token"
+        private const val KEY_SB_EXPIRES_AT = "sb_expires_at"
+        private const val KEY_SB_USER_ID = "sb_user_id"
+        private const val KEY_SB_EMAIL = "sb_email"
+        private const val KEY_SB_LAST_SYNC = "sb_last_sync_ms"
     }
 }

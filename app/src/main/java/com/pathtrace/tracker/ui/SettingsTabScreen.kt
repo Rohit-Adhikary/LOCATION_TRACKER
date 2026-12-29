@@ -55,10 +55,16 @@ fun SettingsTabScreen(viewModel: MainViewModel) {
     val context = LocalContext.current
     val config by viewModel.config.collectAsStateWithLifecycle()
     val updater by viewModel.updaterState.collectAsStateWithLifecycle()
+    val sbSession by viewModel.supabaseSession.collectAsStateWithLifecycle()
+    val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
+    val cloudAuth by viewModel.cloudAuthState.collectAsStateWithLifecycle()
+    val unsyncedCount by viewModel.unsyncedPointCount.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
     var refreshTick by remember { mutableIntStateOf(0) }
     var showTokenBox by remember { mutableStateOf(false) }
     var tokenInput by remember(updater.githubToken) { mutableStateOf(updater.githubToken) }
+    var emailInput by remember { mutableStateOf(sbSession.email) }
+    var passwordInput by remember { mutableStateOf("") }
 
     // Re-check permissions & battery state whenever user returns from Android Settings
     DisposableEffect(lifecycleOwner) {
@@ -231,6 +237,108 @@ fun SettingsTabScreen(viewModel: MainViewModel) {
                             }) {
                                 Text("Clear")
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Supabase Cloud Backup & Reuse Card
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Supabase Cloud Sync (Backup & Reuse)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                if (!viewModel.isSupabaseConfigured) {
+                    Text(
+                        text = "Supabase URL/Key not injected in this build. Local Room DB tracking still works 100% offline.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else if (sbSession.isSignedIn) {
+                    Text(
+                        text = "Connected as ${sbSession.email} • Pending points: $unsyncedCount",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (syncStatus.lastSyncUtcMs > 0L) {
+                        Text(
+                            text = "Last sync: ${com.pathtrace.tracker.util.Formatters.formatDateTimeLocal(syncStatus.lastSyncUtcMs)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    syncStatus.lastMessage?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    syncStatus.lastError?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            enabled = !syncStatus.isSyncing,
+                            onClick = { viewModel.syncNowToSupabase() }
+                        ) {
+                            Text(if (syncStatus.isSyncing) "Syncing..." else "Sync Now")
+                        }
+                        OutlinedButton(
+                            enabled = !syncStatus.isSyncing,
+                            onClick = { viewModel.restoreFromSupabase() }
+                        ) {
+                            Text("Restore Data")
+                        }
+                    }
+                    TextButton(onClick = { viewModel.signOutSupabase() }) {
+                        Text("Sign Out")
+                    }
+                } else {
+                    Text(
+                        text = "Sign in or create a free account to securely back up every route, stay episode, and named place with private per-user RLS.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = emailInput,
+                        onValueChange = { emailInput = it },
+                        label = { Text("Email") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = passwordInput,
+                        onValueChange = { passwordInput = it },
+                        label = { Text("Password (6+ chars)") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    cloudAuth.message?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                    cloudAuth.error?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            enabled = !cloudAuth.isBusy,
+                            onClick = { viewModel.signInSupabase(emailInput, passwordInput) }
+                        ) {
+                            Text(if (cloudAuth.isBusy) "Please wait..." else "Sign In")
+                        }
+                        OutlinedButton(
+                            enabled = !cloudAuth.isBusy,
+                            onClick = { viewModel.signUpSupabase(emailInput, passwordInput) }
+                        ) {
+                            Text("Create Account")
                         }
                     }
                 }
@@ -415,9 +523,9 @@ fun SettingsTabScreen(viewModel: MainViewModel) {
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = "• Maps: MapLibre Native + OpenFreeMap (no API key, no credit card)\n" +
-                        "• Storage: On-device Room SQLite (works offline with zero servers)\n" +
-                        "• Export: GPX, GeoJSON, CSV via Android share sheet\n" +
-                        "• Cloud-sync ready: each point already includes an isSynced flag",
+                        "• Local Storage: Room SQLite v2 (offline-first with 2s cache loop)\n" +
+                        "• Cloud Sync: Supabase Postgres + PostGIS with strict per-user RLS\n" +
+                        "• Export: GPX, GeoJSON, CSV via Android share sheet",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

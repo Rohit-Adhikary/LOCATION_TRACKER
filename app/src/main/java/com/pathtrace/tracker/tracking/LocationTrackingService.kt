@@ -17,7 +17,10 @@ import androidx.core.content.ContextCompat
 import com.pathtrace.tracker.MainActivity
 import com.pathtrace.tracker.PathTraceApp
 import com.pathtrace.tracker.R
+import com.pathtrace.tracker.data.TrackingConfig
+import com.pathtrace.tracker.data.TrackingRepository
 import com.pathtrace.tracker.data.db.LocationPointEntity
+import com.pathtrace.tracker.data.db.StayEpisodeEntity
 import com.pathtrace.tracker.util.Formatters
 import com.pathtrace.tracker.util.PermissionHelper
 import kotlinx.coroutines.CoroutineScope
@@ -34,11 +37,25 @@ class LocationTrackingService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var trackingJob: Job? = null
-    private var tickerJob: Job? = null
+    private var cacheTickerJob: Job? = null
+    private var syncJob: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
     private var activeSessionId: Long = -1L
     private var lastAcceptedSample: LocationSample? = null
+    private var lastNewFixWallMs: Long = 0L
+
+    // Live stay tracking state
+    private var stayAnchorLat: Double = 0.0
+    private var stayAnchorLon: Double = 0.0
+    private var stayArrivedUtcMs: Long = 0L
+    private var staySampleCount: Int = 0
+    private var activeStayId: Long = 0L
+
+    // Buffered counter deltas flushed to Room periodically to minimize flash writes
+    private var pendingCachedHits: Int = 0
+    private var pendingStoppedMs: Long = 0L
+    private var pendingMovingMs: Long = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -74,10 +91,11 @@ class LocationTrackingService : Service() {
     }
 
     private fun startForegroundSafe() {
+        val state = TrackingStateHolder.state.value
         val notification = buildNotification(
-            distanceMeters = TrackingStateHolder.state.value.totalDistanceMeters,
-            pointCount = TrackingStateHolder.state.value.pointCount,
-            startedAtUtcMs = TrackingStateHolder.state.value.startedAtUtcMs
+            distanceMeters = state.totalDistanceMeters,
+            pointCount = state.pointCount,
+            startedAtUtcMs = state.startedAtUtcMs
         )
         val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
@@ -96,7 +114,6 @@ class LocationTrackingService : Service() {
         acquireWakeLock()
 
         trackingJob = serviceScope.launch {
-            // Reuse active session if process was restarted, otherwise start a fresh one
             val existing = repo.getActiveSession()
             val session = existing ?: repo.createSession()
             activeSessionId = session.id
@@ -115,6 +132,13 @@ class LocationTrackingService : Service() {
                     provider = it.provider
                 )
             }
+            lastAcceptedSample?.let {
+                stayAnchorLat = it.latitude
+                stayAnchorLon = it.longitude
+                stayArrivedUtcMs = System.currentTimeMillis()
+                staySampleCount = 1
+                lastNewFixWallMs = System.currentTimeMillis()
+            }
 
             val source = LocationSourceFactory.create(this@LocationTrackingService, config.enginePreference)
 
@@ -124,48 +148,55 @@ class LocationTrackingService : Service() {
                     activeSessionId = session.id,
                     startedAtUtcMs = session.startTimeUtcMs,
                     totalDistanceMeters = session.totalDistanceMeters,
+                    movingDurationMs = session.movingDurationMs,
+                    stoppedDurationMs = session.stoppedDurationMs,
                     pointCount = session.pointCount,
+                    cachedHitCount = session.cachedHitCount,
                     lastAccuracyMeters = lastEntity?.accuracyMeters,
                     lastSpeedMps = lastEntity?.speedMps ?: 0f,
                     lastLatitude = lastEntity?.latitude,
                     lastLongitude = lastEntity?.longitude,
                     lastFixUtcMs = lastEntity?.timestampUtcMs,
+                    lastCacheTickUtcMs = System.currentTimeMillis(),
+                    lastUpdateSource = if (lastEntity != null) "Cached" else "Waiting for GPS",
                     activeEngine = source.engineName,
                     lastError = null
                 )
             }
             updateNotification()
-            startNotificationTicker()
+            startTwoSecondCacheLoop(repo, config)
+            startPeriodicCloudSync(app)
 
             source.locationUpdates(config)
                 .catch { error ->
                     TrackingStateHolder.update {
                         it.copy(lastError = error.localizedMessage ?: "Location stream error")
                     }
-                    // If Play Services fails mid-stream, retry once with Android LocationManager
                     if (source !is AndroidLocationManagerSource) {
                         val fallback = AndroidLocationManagerSource(this@LocationTrackingService)
                         TrackingStateHolder.update {
                             it.copy(activeEngine = "${fallback.engineName} (fallback)")
                         }
                         fallback.locationUpdates(config).collect { sample ->
-                            handleIncomingSample(repo, filter, sample)
+                            handleIncomingSample(repo, config, filter, sample)
                         }
                     }
                 }
                 .collect { sample ->
-                    handleIncomingSample(repo, filter, sample)
+                    handleIncomingSample(repo, config, filter, sample)
                 }
         }
     }
 
     private suspend fun handleIncomingSample(
-        repo: com.pathtrace.tracker.data.TrackingRepository,
+        repo: TrackingRepository,
+        config: TrackingConfig,
         filter: DisplacementFilter,
         sample: LocationSample
     ) {
         when (val decision = filter.evaluate(lastAcceptedSample, sample)) {
             is FilterDecision.Accept -> {
+                val nowWall = System.currentTimeMillis()
                 val entity = LocationPointEntity(
                     sessionId = activeSessionId,
                     latitude = sample.latitude,
@@ -182,6 +213,10 @@ class LocationTrackingService : Service() {
                 )
                 repo.recordPoint(entity)
                 lastAcceptedSample = sample
+                lastNewFixWallMs = nowWall
+
+                // Update live stay anchor
+                updateStayAnchorOnNewFix(repo, config, sample.latitude, sample.longitude, nowWall)
 
                 TrackingStateHolder.update { current ->
                     current.copy(
@@ -192,6 +227,8 @@ class LocationTrackingService : Service() {
                         lastLatitude = sample.latitude,
                         lastLongitude = sample.longitude,
                         lastFixUtcMs = sample.timestampUtcMs,
+                        lastCacheTickUtcMs = nowWall,
+                        lastUpdateSource = "Live GPS (saved)",
                         lastError = null
                     )
                 }
@@ -209,12 +246,138 @@ class LocationTrackingService : Service() {
         }
     }
 
-    private fun startNotificationTicker() {
-        tickerJob?.cancel()
-        tickerJob = serviceScope.launch {
+    /**
+     * Runs every 2 seconds.
+     * - When a new moved fix arrived within the last 2.5s, counts it as moving time.
+     * - Otherwise reuses the last cached/saved coordinate so live UI, stay duration,
+     *   and Supabase analytics stay responsive without writing duplicate GPS rows.
+     */
+    private fun startTwoSecondCacheLoop(repo: TrackingRepository, config: TrackingConfig) {
+        cacheTickerJob?.cancel()
+        cacheTickerJob = serviceScope.launch {
+            var ticks = 0
             while (isActive) {
-                delay(15_000L)
-                updateNotification()
+                delay(2_000L)
+                ticks++
+                val now = System.currentTimeMillis()
+                val cachedSample = lastAcceptedSample ?: continue
+
+                val recentlyMoved = (now - lastNewFixWallMs) <= 2_500L
+                if (recentlyMoved) {
+                    pendingMovingMs += 2_000L
+                    TrackingStateHolder.update { current ->
+                        current.copy(
+                            movingDurationMs = current.movingDurationMs + 2_000L,
+                            lastCacheTickUtcMs = now,
+                            lastUpdateSource = "Live GPS (saved)"
+                        )
+                    }
+                } else {
+                    pendingCachedHits += 1
+                    pendingStoppedMs += 2_000L
+                    val stayDur = if (stayArrivedUtcMs > 0L) (now - stayArrivedUtcMs).coerceAtLeast(0L) else 0L
+                    TrackingStateHolder.update { current ->
+                        current.copy(
+                            stoppedDurationMs = current.stoppedDurationMs + 2_000L,
+                            currentStayDurationMs = stayDur,
+                            cachedHitCount = current.cachedHitCount + 1,
+                            lastCacheTickUtcMs = now,
+                            lastUpdateSource = "Cached (2s tick)"
+                        )
+                    }
+                    // Persist/update stay episode once user has remained within stayRadius for minStayDuration
+                    if (stayDur >= config.minStayDurationMs && ticks % 5 == 0) {
+                        persistActiveStay(repo, now)
+                    }
+                }
+
+                // Flush runtime counters & notification every 10 seconds
+                if (ticks % 5 == 0 && activeSessionId > 0L) {
+                    flushCounters(repo)
+                    updateNotification()
+                }
+                // Guard against unused var warning
+                cachedSample.latitude
+            }
+        }
+    }
+
+    private suspend fun updateStayAnchorOnNewFix(
+        repo: TrackingRepository,
+        config: TrackingConfig,
+        lat: Double,
+        lon: Double,
+        nowWall: Long
+    ) {
+        if (stayArrivedUtcMs == 0L) {
+            stayAnchorLat = lat
+            stayAnchorLon = lon
+            stayArrivedUtcMs = nowWall
+            staySampleCount = 1
+            activeStayId = 0L
+            return
+        }
+
+        val distFromAnchor = GeoMath.distanceMeters(stayAnchorLat, stayAnchorLon, lat, lon)
+        if (distFromAnchor <= config.stayRadiusMeters) {
+            staySampleCount++
+            // Running average centroid
+            stayAnchorLat = ((stayAnchorLat * (staySampleCount - 1)) + lat) / staySampleCount
+            stayAnchorLon = ((stayAnchorLon * (staySampleCount - 1)) + lon) / staySampleCount
+            val dur = nowWall - stayArrivedUtcMs
+            if (dur >= config.minStayDurationMs) {
+                persistActiveStay(repo, nowWall)
+            }
+        } else {
+            // Left previous stay zone — finalize it if long enough, then reset anchor
+            if ((nowWall - stayArrivedUtcMs) >= config.minStayDurationMs) {
+                persistActiveStay(repo, nowWall)
+            }
+            stayAnchorLat = lat
+            stayAnchorLon = lon
+            stayArrivedUtcMs = nowWall
+            staySampleCount = 1
+            activeStayId = 0L
+            TrackingStateHolder.update { it.copy(currentStayDurationMs = 0L) }
+        }
+    }
+
+    private suspend fun persistActiveStay(repo: TrackingRepository, departedAtUtcMs: Long) {
+        if (stayArrivedUtcMs <= 0L || activeSessionId <= 0L) return
+        val dur = (departedAtUtcMs - stayArrivedUtcMs).coerceAtLeast(0L)
+        val matchedPlaceId = repo.findMatchingPlaceId(stayAnchorLat, stayAnchorLon)
+        val entity = StayEpisodeEntity(
+            id = activeStayId,
+            sessionId = activeSessionId,
+            placeId = matchedPlaceId,
+            centerLat = stayAnchorLat,
+            centerLon = stayAnchorLon,
+            arrivedAtUtcMs = stayArrivedUtcMs,
+            departedAtUtcMs = departedAtUtcMs,
+            durationMs = dur,
+            sampleCount = staySampleCount.coerceAtLeast(1)
+        )
+        activeStayId = repo.createOrUpdateStay(entity)
+    }
+
+    private suspend fun flushCounters(repo: TrackingRepository) {
+        val h = pendingCachedHits
+        val st = pendingStoppedMs
+        val mv = pendingMovingMs
+        pendingCachedHits = 0
+        pendingStoppedMs = 0L
+        pendingMovingMs = 0L
+        repo.addSessionRuntimeCounters(activeSessionId, h, st, mv)
+    }
+
+    private fun startPeriodicCloudSync(app: PathTraceApp) {
+        syncJob?.cancel()
+        syncJob = serviceScope.launch {
+            while (isActive) {
+                delay(30_000L)
+                if (app.preferences.supabaseSession.value.isSignedIn) {
+                    app.syncManager.pushAllUnsynced()
+                }
             }
         }
     }
@@ -223,15 +386,25 @@ class LocationTrackingService : Service() {
         val app = application as PathTraceApp
         val sessionId = activeSessionId
         trackingJob?.cancel()
-        tickerJob?.cancel()
+        cacheTickerJob?.cancel()
+        syncJob?.cancel()
         trackingJob = null
-        tickerJob = null
+        cacheTickerJob = null
+        syncJob = null
 
         val finalizeJob = serviceScope.launch {
+            val now = System.currentTimeMillis()
             if (sessionId > 0L) {
-                app.repository.finishSession(sessionId)
+                flushCounters(app.repository)
+                if (stayArrivedUtcMs > 0L && (now - stayArrivedUtcMs) >= app.preferences.config.value.minStayDurationMs) {
+                    persistActiveStay(app.repository, now)
+                }
+                app.repository.finishSession(sessionId, now)
             } else {
-                app.repository.finishAllActiveSessions()
+                app.repository.finishAllActiveSessions(now)
+            }
+            if (app.preferences.supabaseSession.value.isSignedIn) {
+                app.syncManager.pushAllUnsynced()
             }
         }
 
@@ -248,7 +421,7 @@ class LocationTrackingService : Service() {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PathTrace::TrackingWakeLock").apply {
                 setReferenceCounted(false)
-                acquire(12 * 60 * 60 * 1000L) // safety cap: 12 hours
+                acquire(12 * 60 * 60 * 1000L)
             }
         }
     }
@@ -316,7 +489,7 @@ class LocationTrackingService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification_pin)
-            .setContentTitle("PathTrace recording location")
+            .setContentTitle("PathTrace recording (2s cache active)")
             .setContentText(contentText)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -328,7 +501,8 @@ class LocationTrackingService : Service() {
 
     override fun onDestroy() {
         trackingJob?.cancel()
-        tickerJob?.cancel()
+        cacheTickerJob?.cancel()
+        syncJob?.cancel()
         releaseWakeLock()
         serviceScope.cancel()
         super.onDestroy()

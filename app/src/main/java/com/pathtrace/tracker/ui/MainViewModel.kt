@@ -5,22 +5,31 @@ import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.pathtrace.tracker.PathTraceApp
+import com.pathtrace.tracker.analytics.DailyTravelSummary
+import com.pathtrace.tracker.analytics.PlaceVisitAggregate
+import com.pathtrace.tracker.analytics.SessionDetailStats
+import com.pathtrace.tracker.analytics.TimelineEntry
+import com.pathtrace.tracker.analytics.TravelAnalytics
 import com.pathtrace.tracker.data.EnginePreference
+import com.pathtrace.tracker.data.SupabaseSession
 import com.pathtrace.tracker.data.TrackingConfig
 import com.pathtrace.tracker.data.TrackingPreset
 import com.pathtrace.tracker.data.db.LocationPointEntity
+import com.pathtrace.tracker.data.db.SavedPlaceEntity
+import com.pathtrace.tracker.data.db.StayEpisodeEntity
 import com.pathtrace.tracker.data.db.TrackingSessionEntity
+import com.pathtrace.tracker.data.supabase.SupabaseAuthResult
+import com.pathtrace.tracker.data.supabase.SyncStatusState
 import com.pathtrace.tracker.export.ExportFormat
 import com.pathtrace.tracker.export.RouteExporter
-import com.pathtrace.tracker.tracking.TrackingRuntimeState
 import com.pathtrace.tracker.tracking.LocationSourceFactory
 import com.pathtrace.tracker.tracking.LocationTrackingService
+import com.pathtrace.tracker.tracking.TrackingRuntimeState
 import com.pathtrace.tracker.tracking.TrackingStateHolder
 import com.pathtrace.tracker.updater.AppUpdater
 import com.pathtrace.tracker.updater.DownloadResult
 import com.pathtrace.tracker.updater.UpdateCheckResult
 import com.pathtrace.tracker.updater.UpdateInfo
-import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,12 +42,21 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 enum class AppTab(val label: String) {
     MAP("Map"),
+    INSIGHTS("Insights"),
     HISTORY("History"),
     SETTINGS("Settings")
 }
+
+data class FocusPoint(
+    val latitude: Double,
+    val longitude: Double,
+    val label: String,
+    val token: Long = System.currentTimeMillis()
+)
 
 data class UpdaterUiState(
     val isChecking: Boolean = false,
@@ -53,32 +71,67 @@ data class UpdaterUiState(
     val bannerDismissed: Boolean = false
 )
 
+data class CloudAuthUiState(
+    val isBusy: Boolean = false,
+    val message: String? = null,
+    val error: String? = null
+)
+
+data class InsightsUiState(
+    val selectedDateKey: String = TravelAnalytics.dateKeyOf(System.currentTimeMillis()),
+    val selectedSummary: DailyTravelSummary? = null,
+    val weeklySummaries: List<DailyTravelSummary> = emptyList(),
+    val placeVisits: List<PlaceVisitAggregate> = emptyList(),
+    val dayTimeline: List<TimelineEntry> = emptyList(),
+    val totalAllTimeDistanceMeters: Double = 0.0,
+    val totalAllTimeMovingMs: Long = 0L,
+    val totalAllTimeStoppedMs: Long = 0L,
+    val totalAllTimeTrips: Int = 0
+)
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application as PathTraceApp
     private val repository = app.repository
     private val preferences = app.preferences
+    private val supabaseClient = app.supabaseClient
+    private val syncManager = app.syncManager
 
     val playServicesAvailable: Boolean = LocationSourceFactory.isPlayServicesAvailable(application)
+    val isSupabaseConfigured: Boolean = supabaseClient.isConfigured
 
     val trackingState: StateFlow<TrackingRuntimeState> = TrackingStateHolder.state
-
     val config: StateFlow<TrackingConfig> = preferences.config
+    val supabaseSession: StateFlow<SupabaseSession> = preferences.supabaseSession
+    val syncStatus: StateFlow<SyncStatusState> = syncManager.status
+    val unsyncedPointCount: StateFlow<Int> = repository.unsyncedPointCount
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
 
     val sessions: StateFlow<List<TrackingSessionEntity>> = repository.sessions
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val allPoints: StateFlow<List<LocationPointEntity>> = repository.allPoints
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val savedPlaces: StateFlow<List<SavedPlaceEntity>> = repository.places
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val stayEpisodes: StateFlow<List<StayEpisodeEntity>> = repository.stays
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _selectedTab = MutableStateFlow(AppTab.MAP)
     val selectedTab: StateFlow<AppTab> = _selectedTab.asStateFlow()
 
+    private val _selectedDateKey = MutableStateFlow(TravelAnalytics.dateKeyOf(System.currentTimeMillis()))
+    val selectedDateKey: StateFlow<String> = _selectedDateKey.asStateFlow()
+
     private val _viewedSessionId = MutableStateFlow<Long?>(null)
     val viewedSessionId: StateFlow<Long?> = _viewedSessionId.asStateFlow()
 
-    /**
-     * When the user explicitly selects a session from History, show that route.
-     * Otherwise show the currently active tracking session, or the latest saved session.
-     */
+    private val _focusPoint = MutableStateFlow<FocusPoint?>(null)
+    val focusPoint: StateFlow<FocusPoint?> = _focusPoint.asStateFlow()
+
     val effectiveSessionId: StateFlow<Long?> = combine(
         _viewedSessionId,
         trackingState,
@@ -109,6 +162,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    val timelineSessionDetail: StateFlow<SessionDetailStats?> = combine(
+        _timelineSession,
+        timelinePoints
+    ) { session, pts ->
+        session?.let { TravelAnalytics.computeSessionDetail(it, pts) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    val insightsState: StateFlow<InsightsUiState> = combine(
+        _selectedDateKey,
+        sessions,
+        allPoints,
+        stayEpisodes,
+        savedPlaces
+    ) { dateKey, allSessions, pts, stays, places ->
+        val combinedStays = TravelAnalytics.combineStays(stays, pts)
+        val weekly = TravelAnalytics.buildDailySummaries(allSessions, pts, combinedStays, dateKey, daysCount = 7)
+        val selectedSummary = weekly.lastOrNull()
+        val placeAgg = TravelAnalytics.aggregatePlaceVisits(combinedStays, places, dateKey)
+        val dayTimeline = TravelAnalytics.buildDayTimeline(dateKey, allSessions, pts, combinedStays, places, placeAgg)
+
+        val pointsBySession = pts.groupBy { it.sessionId }
+        var totalMoving = 0L
+        var totalStopped = 0L
+        for (s in allSessions) {
+            val detail = TravelAnalytics.computeSessionDetail(s, pointsBySession[s.id].orEmpty())
+            totalMoving += detail.movingDurationMs
+            totalStopped += detail.stoppedDurationMs
+        }
+
+        InsightsUiState(
+            selectedDateKey = dateKey,
+            selectedSummary = selectedSummary,
+            weeklySummaries = weekly,
+            placeVisits = placeAgg,
+            dayTimeline = dayTimeline,
+            totalAllTimeDistanceMeters = allSessions.sumOf { it.totalDistanceMeters },
+            totalAllTimeMovingMs = totalMoving,
+            totalAllTimeStoppedMs = maxOf(totalStopped, combinedStays.sumOf { it.durationMs }),
+            totalAllTimeTrips = allSessions.size
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), InsightsUiState())
+
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
@@ -117,12 +212,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
     val updaterState: StateFlow<UpdaterUiState> = _updaterState.asStateFlow()
 
+    private val _cloudAuthState = MutableStateFlow(CloudAuthUiState())
+    val cloudAuthState: StateFlow<CloudAuthUiState> = _cloudAuthState.asStateFlow()
+
     init {
         checkForUpdate(silent = true)
     }
 
     fun selectTab(tab: AppTab) {
         _selectedTab.value = tab
+    }
+
+    fun shiftInsightsDate(deltaDays: Int) {
+        _selectedDateKey.value = TravelAnalytics.shiftDateKey(_selectedDateKey.value, deltaDays)
+    }
+
+    fun setInsightsDate(dateKey: String) {
+        _selectedDateKey.value = dateKey
+    }
+
+    fun resetInsightsToToday() {
+        _selectedDateKey.value = TravelAnalytics.dateKeyOf(System.currentTimeMillis())
+    }
+
+    fun focusLocationOnMap(lat: Double, lon: Double, label: String) {
+        _focusPoint.value = FocusPoint(lat, lon, label)
+        _selectedTab.value = AppTab.MAP
+    }
+
+    fun consumeFocusPoint() {
+        _focusPoint.value = null
+    }
+
+    fun savePlaceName(
+        name: String,
+        centerLat: Double,
+        centerLon: Double,
+        existingPlaceId: Long?
+    ) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            val saved = repository.upsertNamedPlace(
+                name = name,
+                centerLat = centerLat,
+                centerLon = centerLon,
+                existingId = existingPlaceId
+            )
+            repository.assignPlaceToMatchingStays(saved)
+            _statusMessage.value = "Saved place \"${saved.name}\""
+            if (supabaseSession.value.isSignedIn) {
+                syncManager.pushAllUnsynced()
+            }
+        }
     }
 
     fun startTracking() {
@@ -163,12 +304,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (trackingState.value.activeSessionId == sessionId) {
                 LocationTrackingService.stop(app)
             }
-            if (_viewedSessionId.value == sessionId) {
-                _viewedSessionId.value = null
-            }
-            if (_timelineSession.value?.id == sessionId) {
-                _timelineSession.value = null
-            }
+            if (_viewedSessionId.value == sessionId) _viewedSessionId.value = null
+            if (_timelineSession.value?.id == sessionId) _timelineSession.value = null
             repository.deleteSession(sessionId)
             _statusMessage.value = "Session deleted"
         }
@@ -189,6 +326,82 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // --- Supabase Auth & Sync ---
+    fun signUpSupabase(email: String, password: String) {
+        if (email.isBlank() || password.length < 6) {
+            _cloudAuthState.value = CloudAuthUiState(error = "Enter a valid email and password (6+ chars).")
+            return
+        }
+        viewModelScope.launch {
+            _cloudAuthState.value = CloudAuthUiState(isBusy = true)
+            when (val res = supabaseClient.signUp(email, password)) {
+                is SupabaseAuthResult.Authenticated -> {
+                    preferences.saveSupabaseSession(res.session)
+                    _cloudAuthState.value = CloudAuthUiState(message = "Signed in as ${res.session.email}")
+                    syncManager.pushAllUnsynced()
+                }
+                is SupabaseAuthResult.EmailConfirmationRequired -> {
+                    _cloudAuthState.value = CloudAuthUiState(
+                        message = "Account created for ${res.email}. Confirm the email link from Supabase, then tap Sign In."
+                    )
+                }
+                is SupabaseAuthResult.Error -> {
+                    _cloudAuthState.value = CloudAuthUiState(error = res.message)
+                }
+            }
+        }
+    }
+
+    fun signInSupabase(email: String, password: String) {
+        if (email.isBlank() || password.isBlank()) {
+            _cloudAuthState.value = CloudAuthUiState(error = "Enter your email and password.")
+            return
+        }
+        viewModelScope.launch {
+            _cloudAuthState.value = CloudAuthUiState(isBusy = true)
+            when (val res = supabaseClient.signIn(email, password)) {
+                is SupabaseAuthResult.Authenticated -> {
+                    preferences.saveSupabaseSession(res.session)
+                    _cloudAuthState.value = CloudAuthUiState(message = "Connected to Supabase as ${res.session.email}")
+                    syncManager.pushAllUnsynced()
+                }
+                is SupabaseAuthResult.EmailConfirmationRequired -> {
+                    _cloudAuthState.value = CloudAuthUiState(error = "Please confirm your email first.")
+                }
+                is SupabaseAuthResult.Error -> {
+                    _cloudAuthState.value = CloudAuthUiState(error = res.message)
+                }
+            }
+        }
+    }
+
+    fun signOutSupabase() {
+        viewModelScope.launch {
+            val token = preferences.supabaseSession.value.accessToken
+            supabaseClient.signOut(token)
+            preferences.clearSupabaseSession()
+            _cloudAuthState.value = CloudAuthUiState(message = "Signed out of Supabase (local data kept safe).")
+        }
+    }
+
+    fun syncNowToSupabase() {
+        viewModelScope.launch {
+            syncManager.pushAllUnsynced()
+        }
+    }
+
+    fun restoreFromSupabase() {
+        viewModelScope.launch {
+            val res = syncManager.pullFromCloud()
+            res.onSuccess { count ->
+                _statusMessage.value = "Restored/merged $count items from Supabase"
+            }.onFailure { err ->
+                _statusMessage.value = err.localizedMessage ?: "Restore failed"
+            }
+        }
+    }
+
+    // --- Settings ---
     fun applyPreset(preset: TrackingPreset) {
         preferences.applyPreset(preset)
     }
@@ -213,6 +426,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _statusMessage.value = null
     }
 
+    // --- In-app GitHub Releases Updater ---
     fun checkForUpdate(silent: Boolean = false) {
         if (_updaterState.value.isChecking || _updaterState.value.isDownloading) return
         viewModelScope.launch {

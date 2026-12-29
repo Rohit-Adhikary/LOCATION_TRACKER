@@ -4,6 +4,7 @@ import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import java.util.UUID
 
 @Entity(
     tableName = "location_points",
@@ -16,13 +17,16 @@ import androidx.room.PrimaryKey
         )
     ],
     indices = [
+        Index(value = ["remoteId"], unique = true),
         Index(value = ["sessionId", "timestampUtcMs"]),
-        Index(value = ["sessionId", "elapsedRealtimeNanos"])
+        Index(value = ["sessionId", "elapsedRealtimeNanos"]),
+        Index(value = ["isSynced"])
     ]
 )
 data class LocationPointEntity(
     @PrimaryKey(autoGenerate = true)
     val id: Long = 0L,
+    val remoteId: String = UUID.randomUUID().toString(),
     val sessionId: Long,
     val latitude: Double,
     val longitude: Double,

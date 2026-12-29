@@ -4,6 +4,8 @@ import android.app.Application
 import com.pathtrace.tracker.data.TrackingPreferences
 import com.pathtrace.tracker.data.TrackingRepository
 import com.pathtrace.tracker.data.db.PathTraceDatabase
+import com.pathtrace.tracker.data.supabase.SupabaseClient
+import com.pathtrace.tracker.data.supabase.SupabaseSyncManager
 import okhttp3.OkHttpClient
 import org.maplibre.android.MapLibre
 import org.maplibre.android.module.http.HttpRequestUtil
@@ -20,11 +22,19 @@ class PathTraceApp : Application() {
     lateinit var preferences: TrackingPreferences
         private set
 
+    lateinit var supabaseClient: SupabaseClient
+        private set
+
+    lateinit var syncManager: SupabaseSyncManager
+        private set
+
     override fun onCreate() {
         super.onCreate()
         database = PathTraceDatabase.getInstance(this)
         repository = TrackingRepository(database.trackingDao())
         preferences = TrackingPreferences(this)
+        supabaseClient = SupabaseClient()
+        syncManager = SupabaseSyncManager(supabaseClient, repository, preferences)
 
         // Initialize MapLibre and set a polite, unique User-Agent for OpenFreeMap requests.
         MapLibre.getInstance(this)

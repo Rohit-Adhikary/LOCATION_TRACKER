@@ -103,6 +103,7 @@ fun MapTabScreen(viewModel: MainViewModel) {
     val effectiveSession by viewModel.effectiveSession.collectAsStateWithLifecycle()
     val points by viewModel.effectivePoints.collectAsStateWithLifecycle()
     val updater by viewModel.updaterState.collectAsStateWithLifecycle()
+    val focusPoint by viewModel.focusPoint.collectAsStateWithLifecycle()
 
     var mapInstance by remember { mutableStateOf<MapLibreMap?>(null) }
     var styleReady by remember { mutableStateOf(false) }
@@ -257,6 +258,7 @@ fun MapTabScreen(viewModel: MainViewModel) {
         updateRouteGeoJson(style, points)
 
         val last = points.lastOrNull() ?: return@LaunchedEffect
+        if (focusPoint != null) return@LaunchedEffect
         if (viewedSessionId != null) {
             fitRouteOnMap(map, points)
         } else if (autoFollow) {
@@ -264,6 +266,18 @@ fun MapTabScreen(viewModel: MainViewModel) {
             val zoom = if (map.cameraPosition.zoom < 14.5) 16.0 else map.cameraPosition.zoom
             map.animateCamera(CameraUpdateFactory.newLatLngZoom(target, zoom), 600)
         }
+    }
+
+    LaunchedEffect(focusPoint, mapInstance, styleReady) {
+        val target = focusPoint ?: return@LaunchedEffect
+        val map = mapInstance ?: return@LaunchedEffect
+        if (!styleReady) return@LaunchedEffect
+        autoFollow = false
+        map.animateCamera(
+            CameraUpdateFactory.newLatLngZoom(LatLng(target.latitude, target.longitude), 17.0),
+            700
+        )
+        viewModel.consumeFocusPoint()
     }
 
     val isViewingHistory = viewedSessionId != null && effectiveSession != null
@@ -383,10 +397,13 @@ fun MapTabScreen(viewModel: MainViewModel) {
                         HudMetric(label = "Acc.", value = Formatters.formatAccuracy(displayAccuracy))
                     }
 
-                    if (runtime.isTracking && !isViewingHistory && runtime.rejectedCount > 0) {
+                    if (runtime.isTracking && !isViewingHistory) {
                         Spacer(modifier = Modifier.height(6.dp))
+                        val staySuffix = if (runtime.currentStayDurationMs >= 10_000L) {
+                            " • Staying ${Formatters.formatDuration(runtime.currentStayDurationMs)}"
+                        } else ""
                         Text(
-                            text = "Jitter filtered: ${runtime.rejectedCount} noisy/stationary fixes skipped",
+                            text = "${runtime.lastUpdateSource.ifBlank { "2s loop active" }} • Cache ticks: ${runtime.cachedHitCount} • Skipped: ${runtime.rejectedCount}$staySuffix",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
