@@ -1,12 +1,6 @@
 package com.pathtrace.tracker.ui
 
 import android.graphics.Color as AndroidColor
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -64,6 +58,7 @@ import com.pathtrace.tracker.R
 import com.pathtrace.tracker.data.db.LocationPointEntity
 import com.pathtrace.tracker.data.db.SavedPlaceEntity
 import com.pathtrace.tracker.tracking.GeoMath
+import com.pathtrace.tracker.tracking.PowerMode
 import com.pathtrace.tracker.ui.components.GlassCard
 import com.pathtrace.tracker.ui.components.StatusPill
 import com.pathtrace.tracker.ui.theme.BrandColors
@@ -152,32 +147,13 @@ fun MapTabScreen(viewModel: MainViewModel) {
     var placeRadiusInput by remember { mutableFloatStateOf(50f) }
 
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    // Foreground-only UI ticker (zero CPU cost when screen is off or on another tab!)
     LaunchedEffect(runtime.isTracking) {
         while (runtime.isTracking) {
             nowMs = System.currentTimeMillis()
-            delay(1_000L)
+            delay(2_000L)
         }
     }
-
-    val haloTransition = rememberInfiniteTransition(label = "mapHalo")
-    val haloRadius by haloTransition.animateFloat(
-        initialValue = 11f,
-        targetValue = 26f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "haloRadius"
-    )
-    val haloOpacity by haloTransition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 0.05f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "haloOpacity"
-    )
 
     val lifecycleOwner = LocalLifecycleOwner.current
     val mapView = remember {
@@ -307,12 +283,6 @@ fun MapTabScreen(viewModel: MainViewModel) {
         }
     }
 
-    LaunchedEffect(runtime.isTracking, styleReady, haloRadius, haloOpacity) {
-        if (!runtime.isTracking || !styleReady) return@LaunchedEffect
-        val layer = mapInstance?.style?.getLayerAs<CircleLayer>(LAYER_END_HALO) ?: return@LaunchedEffect
-        layer.setProperties(circleRadius(haloRadius), circleOpacity(haloOpacity))
-    }
-
     DisposableEffect(mapView) {
         val listener = MapView.OnDidFailLoadingMapListener { errorMessage ->
             mapError = errorMessage
@@ -392,11 +362,13 @@ fun MapTabScreen(viewModel: MainViewModel) {
                         StatusPill(
                             text = when {
                                 isViewingHistory -> "SAVED ROUTE"
+                                runtime.isTracking && runtime.powerMode == PowerMode.STATIONARY -> "ECO WATCH"
                                 runtime.isTracking -> "LIVE • 2s"
                                 else -> "IDLE"
                             },
                             dotColor = when {
                                 isViewingHistory -> BrandColors.Cyan
+                                runtime.isTracking && runtime.powerMode == PowerMode.STATIONARY -> BrandColors.Amber
                                 runtime.isTracking -> BrandColors.Emerald
                                 else -> BrandColors.SlateMuted
                             },
@@ -485,8 +457,11 @@ fun MapTabScreen(viewModel: MainViewModel) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         if (runtime.isTracking && !isViewingHistory) {
-                            val stayTxt = if (runtime.currentStayDurationMs >= 10_000L) {
-                                "Stay ${Formatters.formatDuration(runtime.currentStayDurationMs)}"
+                            val liveStayMs = if (runtime.stayArrivedUtcMs > 0L) {
+                                (nowMs - runtime.stayArrivedUtcMs).coerceAtLeast(0L)
+                            } else 0L
+                            val stayTxt = if (liveStayMs >= 10_000L) {
+                                "Stay ${Formatters.formatDuration(liveStayMs)}"
                             } else {
                                 "Cache ${runtime.cachedHitCount}"
                             }
@@ -848,9 +823,9 @@ private fun ensureRouteLayers(style: Style) {
         style.addLayer(
             CircleLayer(LAYER_END_HALO, SRC_END).apply {
                 setProperties(
-                    circleRadius(14f),
+                    circleRadius(18f),
                     circleColor(AndroidColor.parseColor("#F97316")),
-                    circleOpacity(0.28f)
+                    circleOpacity(0.22f)
                 )
             }
         )

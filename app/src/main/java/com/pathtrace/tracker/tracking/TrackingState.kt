@@ -11,7 +11,7 @@ data class TrackingRuntimeState(
     val totalDistanceMeters: Double = 0.0,
     val movingDurationMs: Long = 0L,
     val stoppedDurationMs: Long = 0L,
-    val currentStayDurationMs: Long = 0L,
+    val stayArrivedUtcMs: Long = 0L,
     val pointCount: Int = 0,
     val cachedHitCount: Int = 0,
     val rejectedCount: Int = 0,
@@ -20,8 +20,8 @@ data class TrackingRuntimeState(
     val lastLatitude: Double? = null,
     val lastLongitude: Double? = null,
     val lastFixUtcMs: Long? = null,
-    val lastCacheTickUtcMs: Long = 0L,
     val lastUpdateSource: String = "",
+    val powerMode: PowerMode = PowerMode.MOVING,
     val activeEngine: String = "",
     val lastError: String? = null
 )

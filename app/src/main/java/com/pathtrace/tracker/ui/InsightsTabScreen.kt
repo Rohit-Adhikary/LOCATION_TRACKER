@@ -67,6 +67,7 @@ fun InsightsTabScreen(viewModel: MainViewModel) {
     val sbSession by viewModel.supabaseSession.collectAsStateWithLifecycle()
     val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
     val unsyncedCount by viewModel.unsyncedPointCount.collectAsStateWithLifecycle()
+    val cloudRollup by viewModel.cloudRollupState.collectAsStateWithLifecycle()
 
     var placeToName by remember { mutableStateOf<PlaceVisitAggregate?>(null) }
     var placeNameInput by remember { mutableStateOf("") }
@@ -239,6 +240,60 @@ fun InsightsTabScreen(viewModel: MainViewModel) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     ColoredMetricTile("Time Traveling", Formatters.formatDuration(state.totalAllTimeMovingMs), BrandColors.Violet, Modifier.weight(1f))
                     ColoredMetricTile("Time Staying", Formatters.formatDuration(state.totalAllTimeStoppedMs), BrandColors.Amber, Modifier.weight(1f))
+                }
+            }
+        }
+
+        // On-demand Vercel Serverless Rollup (saves phone CPU for large historical datasets)
+        if (sbSession.isSignedIn) {
+            item {
+                GlassCard(
+                    cornerRadius = 18.dp,
+                    elevation = 1.dp,
+                    borderColor = BrandColors.Cyan.copy(alpha = 0.30f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Cloud Analytics (Vercel • bom1)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Offloads 30-day & all-time rollup from phone CPU",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            OutlinedButton(
+                                enabled = !cloudRollup.isLoading,
+                                onClick = { viewModel.refreshCloudRollup() },
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text(if (cloudRollup.isLoading) "Loading..." else "Refresh")
+                            }
+                        }
+                        cloudRollup.summary?.let { s ->
+                            Text(
+                                text = "${s.trips} trips • ${Formatters.formatDistance(s.totalDistanceMeters)} • Move ${Formatters.formatDuration(s.totalMovingMs)} • Stay ${Formatters.formatDuration(s.totalStoppedMs)}" +
+                                    (s.topPlaceName?.let { " • Top: $it" } ?: ""),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        cloudRollup.error?.let { err ->
+                            Text(err, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                        }
+                    }
                 }
             }
         }

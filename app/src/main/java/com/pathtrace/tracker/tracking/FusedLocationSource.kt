@@ -21,17 +21,30 @@ class FusedLocationSource(context: Context) : LocationSource {
     private val client = LocationServices.getFusedLocationProviderClient(context.applicationContext)
 
     @SuppressLint("MissingPermission")
-    override fun locationUpdates(config: TrackingConfig): Flow<LocationSample> = callbackFlow {
-        val priority = when (config.preset) {
-            TrackingPreset.BATTERY_SAVER -> Priority.PRIORITY_BALANCED_POWER_ACCURACY
-            else -> Priority.PRIORITY_HIGH_ACCURACY
+    override fun locationUpdates(
+        config: TrackingConfig,
+        powerMode: PowerMode
+    ): Flow<LocationSample> = callbackFlow {
+        val request = if (powerMode == PowerMode.STATIONARY) {
+            // Ultra-low-power Wi-Fi/Cell/motion watch when parked at a place for 2+ min.
+            LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 15_000L)
+                .setMinUpdateIntervalMillis(10_000L)
+                .setMinUpdateDistanceMeters(15f)
+                .setMaxUpdateAgeMillis(30_000L)
+                .setWaitForAccurateLocation(false)
+                .build()
+        } else {
+            val priority = when (config.preset) {
+                TrackingPreset.BATTERY_SAVER -> Priority.PRIORITY_BALANCED_POWER_ACCURACY
+                else -> Priority.PRIORITY_HIGH_ACCURACY
+            }
+            LocationRequest.Builder(priority, config.minIntervalMs)
+                .setMinUpdateIntervalMillis((config.minIntervalMs / 2L).coerceAtLeast(1_000L))
+                .setMinUpdateDistanceMeters(config.minDisplacementMeters * 0.5f)
+                .setMaxUpdateAgeMillis(10_000L)
+                .setWaitForAccurateLocation(false)
+                .build()
         }
-
-        val request = LocationRequest.Builder(priority, config.minIntervalMs)
-            .setMinUpdateIntervalMillis((config.minIntervalMs / 2L).coerceAtLeast(1_000L))
-            .setMinUpdateDistanceMeters(config.minDisplacementMeters * 0.5f)
-            .setWaitForAccurateLocation(false)
-            .build()
 
         val callback = object : LocationCallback() {
             override fun onLocationResult(result: LocationResult) {

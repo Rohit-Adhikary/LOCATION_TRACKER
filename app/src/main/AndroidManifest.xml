@@ -18,9 +18,6 @@
     <!-- Optional: let user exempt this app from Doze/battery killing -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
-    <!-- Keep CPU awake briefly while persisting fixes in background -->
-    <uses-permission android:name="android.permission.WAKE_LOCK" />
-
     <!-- In-app self-update via GitHub Releases -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 

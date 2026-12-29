@@ -42,6 +42,12 @@ enum class TrackingPreset(
     )
 }
 
+enum class ThemeMode(val label: String) {
+    SYSTEM("System"),
+    LIGHT("Light"),
+    DARK("Dark")
+}
+
 enum class EnginePreference(val label: String, val subtitle: String) {
     AUTO(
         label = "Auto (Play Services → LocationManager)",
@@ -86,6 +92,19 @@ class TrackingPreferences(context: Context) {
 
     private val _supabaseSession = MutableStateFlow(loadSupabaseSession())
     val supabaseSession: StateFlow<SupabaseSession> = _supabaseSession.asStateFlow()
+
+    private val _themeMode = MutableStateFlow(loadThemeMode())
+    val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
+
+    private fun loadThemeMode(): ThemeMode {
+        val raw = prefs.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.name)
+        return ThemeMode.entries.find { it.name == raw } ?: ThemeMode.SYSTEM
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        prefs.edit().putString(KEY_THEME_MODE, mode.name).apply()
+        _themeMode.value = mode
+    }
 
     private fun loadConfig(): TrackingConfig {
         val presetName = prefs.getString(KEY_PRESET, TrackingPreset.BALANCED.name)
@@ -198,6 +217,7 @@ class TrackingPreferences(context: Context) {
         private const val KEY_MAX_ACC = "max_accuracy_m"
         private const val KEY_ENGINE = "engine_pref"
         private const val KEY_GITHUB_TOKEN = "github_token"
+        private const val KEY_THEME_MODE = "theme_mode"
 
         private const val KEY_SB_ACCESS_TOKEN = "sb_access_token"
         private const val KEY_SB_REFRESH_TOKEN = "sb_refresh_token"

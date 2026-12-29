@@ -19,6 +19,20 @@ sealed class SupabaseAuthResult {
     data class Error(val message: String) : SupabaseAuthResult()
 }
 
+data class CloudRollupSummary(
+    val computedOn: String,
+    val generatedAt: String,
+    val trips: Int,
+    val totalDistanceMeters: Double,
+    val totalMovingMs: Long,
+    val totalStoppedMs: Long,
+    val avgMovingSpeedMps: Float,
+    val maxSpeedMps: Float,
+    val totalPoints: Int,
+    val totalCachedHits: Int,
+    val topPlaceName: String?
+)
+
 class SupabaseClient(
     private val baseUrl: String = BuildConfig.SUPABASE_URL.trimEnd('/'),
     private val publishableKey: String = BuildConfig.SUPABASE_PUBLISHABLE_KEY
@@ -176,6 +190,47 @@ class SupabaseClient(
                     throw IOException(parseSupabaseError(body, "Fetch from $table failed (HTTP ${response.code})"))
                 }
                 JSONArray(body)
+            }
+        }
+    }
+
+    suspend fun fetchCloudAnalytics(
+        accessToken: String,
+        days: Int = 30,
+        endpointUrl: String = "https://pathtrace-analytics.vercel.app/api/analytics"
+    ): Result<CloudRollupSummary> = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("$endpointUrl?days=$days")
+            .header("Authorization", "Bearer $accessToken")
+            .header("Accept", "application/json")
+            .get()
+            .build()
+
+        runCatching {
+            client.newCall(req).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    throw IOException(parseSupabaseError(body, "Cloud analytics HTTP ${response.code}"))
+                }
+                val json = JSONObject(body)
+                val all = json.getJSONObject("allTime")
+                val topArr = json.optJSONArray("topPlaces")
+                val topName = if (topArr != null && topArr.length() > 0) {
+                    topArr.getJSONObject(0).optString("name").takeIf { it.isNotBlank() }
+                } else null
+                CloudRollupSummary(
+                    computedOn = json.optString("computedOn", "vercel"),
+                    generatedAt = json.optString("generatedAt"),
+                    trips = all.optInt("trips"),
+                    totalDistanceMeters = all.optDouble("totalDistanceMeters", 0.0),
+                    totalMovingMs = all.optLong("totalMovingMs", 0L),
+                    totalStoppedMs = all.optLong("totalStoppedMs", 0L),
+                    avgMovingSpeedMps = all.optDouble("avgMovingSpeedMps", 0.0).toFloat(),
+                    maxSpeedMps = all.optDouble("maxSpeedMps", 0.0).toFloat(),
+                    totalPoints = all.optInt("totalPoints"),
+                    totalCachedHits = all.optInt("totalCachedHits"),
+                    topPlaceName = topName
+                )
             }
         }
     }

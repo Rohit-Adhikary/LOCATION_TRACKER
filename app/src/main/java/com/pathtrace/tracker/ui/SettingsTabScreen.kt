@@ -63,6 +63,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.pathtrace.tracker.BuildConfig
 import com.pathtrace.tracker.R
 import com.pathtrace.tracker.data.EnginePreference
+import com.pathtrace.tracker.data.ThemeMode
 import com.pathtrace.tracker.data.TrackingPreset
 import com.pathtrace.tracker.ui.components.GlassCard
 import com.pathtrace.tracker.ui.components.GradientHeroCard
@@ -79,6 +80,7 @@ import java.util.Locale
 fun SettingsTabScreen(viewModel: MainViewModel) {
     val context = LocalContext.current
     val config by viewModel.config.collectAsStateWithLifecycle()
+    val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val runtime by viewModel.trackingState.collectAsStateWithLifecycle()
     val updater by viewModel.updaterState.collectAsStateWithLifecycle()
     val sbSession by viewModel.supabaseSession.collectAsStateWithLifecycle()
@@ -238,6 +240,48 @@ fun SettingsTabScreen(viewModel: MainViewModel) {
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.ExtraBold
                 )
+            }
+        }
+
+        // Appearance (Light / Dark / System — Dark Mode saves AMOLED battery!)
+        SectionHeader(
+            title = "Appearance",
+            subtitle = "Dark Mode reduces screen power draw on AMOLED phones"
+        )
+        GlassCard(cornerRadius = 18.dp, elevation = 1.dp) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ThemeMode.entries.forEach { mode ->
+                    val selected = themeMode == mode
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { viewModel.setThemeMode(mode) }
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = when (mode) {
+                                    ThemeMode.SYSTEM -> "Auto"
+                                    ThemeMode.LIGHT -> "Light"
+                                    ThemeMode.DARK -> "Dark"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
             }
         }
 

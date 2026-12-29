@@ -12,12 +12,14 @@ import com.pathtrace.tracker.analytics.TimelineEntry
 import com.pathtrace.tracker.analytics.TravelAnalytics
 import com.pathtrace.tracker.data.EnginePreference
 import com.pathtrace.tracker.data.SupabaseSession
+import com.pathtrace.tracker.data.ThemeMode
 import com.pathtrace.tracker.data.TrackingConfig
 import com.pathtrace.tracker.data.TrackingPreset
 import com.pathtrace.tracker.data.db.LocationPointEntity
 import com.pathtrace.tracker.data.db.SavedPlaceEntity
 import com.pathtrace.tracker.data.db.StayEpisodeEntity
 import com.pathtrace.tracker.data.db.TrackingSessionEntity
+import com.pathtrace.tracker.data.supabase.CloudRollupSummary
 import com.pathtrace.tracker.data.supabase.SupabaseAuthResult
 import com.pathtrace.tracker.data.supabase.SyncStatusState
 import com.pathtrace.tracker.export.ExportFormat
@@ -32,13 +34,16 @@ import com.pathtrace.tracker.updater.UpdateCheckResult
 import com.pathtrace.tracker.updater.UpdateInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -77,6 +82,12 @@ data class CloudAuthUiState(
     val error: String? = null
 )
 
+data class CloudRollupUiState(
+    val isLoading: Boolean = false,
+    val summary: CloudRollupSummary? = null,
+    val error: String? = null
+)
+
 data class InsightsUiState(
     val selectedDateKey: String = TravelAnalytics.dateKeyOf(System.currentTimeMillis()),
     val selectedSummary: DailyTravelSummary? = null,
@@ -89,7 +100,7 @@ data class InsightsUiState(
     val totalAllTimeTrips: Int = 0
 )
 
-@OptIn(ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application as PathTraceApp
@@ -103,6 +114,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val trackingState: StateFlow<TrackingRuntimeState> = TrackingStateHolder.state
     val config: StateFlow<TrackingConfig> = preferences.config
+    val themeMode: StateFlow<ThemeMode> = preferences.themeMode
     val supabaseSession: StateFlow<SupabaseSession> = preferences.supabaseSession
     val syncStatus: StateFlow<SyncStatusState> = syncManager.status
     val unsyncedPointCount: StateFlow<Int> = repository.unsyncedPointCount
@@ -202,7 +214,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             totalAllTimeStoppedMs = maxOf(totalStopped, combinedStays.sumOf { it.durationMs }),
             totalAllTimeTrips = allSessions.size
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), InsightsUiState())
+    }
+        .debounce(1_200L)
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), InsightsUiState())
 
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
@@ -214,6 +229,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _cloudAuthState = MutableStateFlow(CloudAuthUiState())
     val cloudAuthState: StateFlow<CloudAuthUiState> = _cloudAuthState.asStateFlow()
+
+    private val _cloudRollupState = MutableStateFlow(CloudRollupUiState())
+    val cloudRollupState: StateFlow<CloudRollupUiState> = _cloudRollupState.asStateFlow()
 
     init {
         checkForUpdate(silent = true)
@@ -410,6 +428,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun refreshCloudRollup() {
+        viewModelScope.launch {
+            var session = preferences.supabaseSession.value
+            if (!session.isSignedIn) {
+                _cloudRollupState.value = CloudRollupUiState(error = "Sign in to Supabase first.")
+                return@launch
+            }
+            _cloudRollupState.value = _cloudRollupState.value.copy(isLoading = true, error = null)
+            if (session.isExpired()) {
+                when (val ref = supabaseClient.refreshSession(session.refreshToken)) {
+                    is SupabaseAuthResult.Authenticated -> {
+                        preferences.saveSupabaseSession(ref.session)
+                        session = ref.session
+                    }
+                    is SupabaseAuthResult.Error -> {
+                        _cloudRollupState.value = CloudRollupUiState(error = ref.message)
+                        return@launch
+                    }
+                    is SupabaseAuthResult.EmailConfirmationRequired -> {
+                        _cloudRollupState.value = CloudRollupUiState(error = "Confirm email first.")
+                        return@launch
+                    }
+                }
+            }
+            supabaseClient.fetchCloudAnalytics(session.accessToken, days = 30)
+                .onSuccess { summary ->
+                    _cloudRollupState.value = CloudRollupUiState(summary = summary)
+                }
+                .onFailure { err ->
+                    _cloudRollupState.value = CloudRollupUiState(error = err.localizedMessage ?: "Cloud rollup failed")
+                }
+        }
+    }
+
     // --- Settings ---
     fun applyPreset(preset: TrackingPreset) {
         preferences.applyPreset(preset)
@@ -429,6 +481,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateEngine(engine: EnginePreference) {
         preferences.updateEngine(engine)
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        preferences.setThemeMode(mode)
     }
 
     fun clearStatusMessage() {
