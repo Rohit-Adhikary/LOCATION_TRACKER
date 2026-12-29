@@ -37,4 +37,23 @@ class AppUpdaterTest {
         assertEquals(arm32, AppUpdater.pickBestAsset(listOf(universal, arm32, arm64), arrayOf("armeabi-v7a")))
         assertEquals(universal, AppUpdater.pickBestAsset(listOf(universal, arm32, arm64), arrayOf("x86_64")))
     }
+
+    @Test
+    fun parsesTagFromRedirectLocationHeader() {
+        assertEquals(
+            "v1.0.2",
+            AppUpdater.parseTagFromLocationHeader("https://github.com/Rohit-Adhikary/LOCATION_TRACKER/releases/tag/v1.0.2")
+        )
+        assertNull(AppUpdater.parseTagFromLocationHeader("https://github.com/Rohit-Adhikary/LOCATION_TRACKER/releases"))
+    }
+
+    @Test
+    fun buildsFallbackAssetUrls() {
+        val assets = AppUpdater.buildFallbackAssets("Rohit-Adhikary", "LOCATION_TRACKER", "v1.0.2")
+        assertEquals(3, assets.size)
+        assertEquals(
+            "https://github.com/Rohit-Adhikary/LOCATION_TRACKER/releases/download/v1.0.2/PathTrace-arm64-v8a.apk",
+            AppUpdater.pickBestAsset(assets, arrayOf("arm64-v8a"))?.browserDownloadUrl
+        )
+    }
 }

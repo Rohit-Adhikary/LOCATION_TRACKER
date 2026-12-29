@@ -135,9 +135,13 @@ fun SettingsTabScreen(viewModel: MainViewModel) {
                 }
 
                 updater.availableUpdate?.let { release ->
-                    val sizeMb = release.asset.sizeBytes / (1024.0 * 1024.0)
+                    val sizeText = if (release.asset.sizeBytes > 0L) {
+                        "${String.format(java.util.Locale.US, "%.1f", release.asset.sizeBytes / (1024.0 * 1024.0))} MB • "
+                    } else {
+                        ""
+                    }
                     Text(
-                        text = "New version ${release.tagName} (${String.format("%.1f", sizeMb)} MB • ${release.asset.name})",
+                        text = "New version ${release.tagName} ($sizeText${release.asset.name})",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary

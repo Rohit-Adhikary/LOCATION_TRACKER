@@ -47,6 +47,7 @@ sealed class DownloadResult {
 object AppUpdater {
 
     private val versionCodeCommentRegex = Regex("""<!--\s*versionCode\s*:\s*(\d+)\s*-->""")
+    private val tagFromLocationRegex = Regex("""/releases/tag/([^/?#]+)""")
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -56,12 +57,77 @@ object AppUpdater {
             .build()
     }
 
+    private val noRedirectClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
+
     internal fun parseVersionCode(releaseBody: String): Int? {
         return versionCodeCommentRegex.find(releaseBody)?.groupValues?.getOrNull(1)?.toIntOrNull()
     }
 
     internal fun cleanReleaseNotes(releaseBody: String): String {
         return releaseBody.replace(versionCodeCommentRegex, "").trim()
+    }
+
+    internal fun parseTagFromLocationHeader(location: String?): String? {
+        if (location.isNullOrBlank()) return null
+        return tagFromLocationRegex.find(location)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+    }
+
+    internal fun parseVersionManifest(jsonString: String, supportedAbis: Array<String>): UpdateInfo? {
+        val json = JSONObject(jsonString)
+        val tagName = json.optString("tagName").ifBlank { return null }
+        val versionName = json.optString("versionName").ifBlank {
+            tagName.removePrefix("v").removePrefix("V")
+        }
+        val versionCode = if (json.has("versionCode") && !json.isNull("versionCode")) {
+            json.optInt("versionCode")
+        } else {
+            null
+        }
+        val releaseNotes = json.optString("releaseNotes")
+        val publishedAt = json.optString("publishedAt")
+        val assetsJson = json.optJSONArray("assets") ?: JSONArray()
+        val assets = buildList {
+            for (i in 0 until assetsJson.length()) {
+                val obj = assetsJson.getJSONObject(i)
+                add(
+                    ReleaseAsset(
+                        name = obj.optString("name"),
+                        sizeBytes = obj.optLong("sizeBytes", obj.optLong("size", 0L)),
+                        browserDownloadUrl = obj.optString("browserDownloadUrl"),
+                        apiAssetUrl = obj.optString("apiAssetUrl")
+                    )
+                )
+            }
+        }
+        val asset = pickBestAsset(assets, supportedAbis) ?: return null
+        return UpdateInfo(
+            tagName = tagName,
+            versionName = versionName,
+            versionCode = versionCode,
+            releaseNotes = releaseNotes,
+            publishedAt = publishedAt,
+            asset = asset
+        )
+    }
+
+    /**
+     * Builds deterministic direct GitHub Release asset list from a release tag so we can
+     * update even without hitting rate-limited api.github.com endpoints.
+     */
+    internal fun buildFallbackAssets(owner: String, repo: String, tagName: String): List<ReleaseAsset> {
+        val base = "https://github.com/$owner/$repo/releases/download/$tagName"
+        return listOf(
+            ReleaseAsset("PathTrace-arm64-v8a.apk", 0L, "$base/PathTrace-arm64-v8a.apk", ""),
+            ReleaseAsset("PathTrace-armeabi-v7a.apk", 0L, "$base/PathTrace-armeabi-v7a.apk", ""),
+            ReleaseAsset("PathTrace-universal.apk", 0L, "$base/PathTrace-universal.apk", "")
+        )
     }
 
     /**
@@ -117,6 +183,122 @@ object AppUpdater {
         installedVersionCode: Int = BuildConfig.VERSION_CODE,
         installedVersionName: String = BuildConfig.VERSION_NAME
     ): UpdateCheckResult = withContext(Dispatchers.IO) {
+        val trimmedToken = githubToken.trim()
+
+        // If user configured a token (e.g., private repo), use authenticated GitHub API first
+        if (trimmedToken.isNotEmpty()) {
+            return@withContext checkViaGitHubApi(
+                owner = owner,
+                repo = repo,
+                githubToken = trimmedToken,
+                installedVersionCode = installedVersionCode,
+                installedVersionName = installedVersionName
+            )
+        }
+
+        // Strategy 1 (preferred for public repos): Static version.json on GitHub Releases CDN.
+        // Avoids api.github.com's 60 req/hr unauthenticated IP rate limit on shared ISP/mobile IPs.
+        val manifestResult = checkViaVersionManifest(
+            owner = owner,
+            repo = repo,
+            installedVersionCode = installedVersionCode,
+            installedVersionName = installedVersionName
+        )
+        if (manifestResult != null) return@withContext manifestResult
+
+        // Strategy 2 (also rate-limit free): Read HTTP 302 Location header from /releases/latest.
+        val redirectResult = checkViaReleaseRedirect(
+            owner = owner,
+            repo = repo,
+            installedVersionCode = installedVersionCode,
+            installedVersionName = installedVersionName
+        )
+        if (redirectResult != null) return@withContext redirectResult
+
+        // Strategy 3: Last-resort fallback to api.github.com
+        checkViaGitHubApi(
+            owner = owner,
+            repo = repo,
+            githubToken = "",
+            installedVersionCode = installedVersionCode,
+            installedVersionName = installedVersionName
+        )
+    }
+
+    private fun checkViaVersionManifest(
+        owner: String,
+        repo: String,
+        installedVersionCode: Int,
+        installedVersionName: String
+    ): UpdateCheckResult? {
+        val url = "https://github.com/$owner/$repo/releases/latest/download/version.json"
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "PathTrace/$installedVersionName (Android)")
+            .header("Cache-Control", "no-cache")
+            .build()
+
+        return runCatching {
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return null
+                val body = response.body?.string().orEmpty()
+                val info = parseVersionManifest(body, Build.SUPPORTED_ABIS) ?: return null
+                if (isNewer(installedVersionCode, installedVersionName, info.versionCode, info.versionName)) {
+                    UpdateCheckResult.UpdateAvailable(info)
+                } else {
+                    UpdateCheckResult.UpToDate(installedVersionName)
+                }
+            }
+        }.getOrNull()
+    }
+
+    private fun checkViaReleaseRedirect(
+        owner: String,
+        repo: String,
+        installedVersionCode: Int,
+        installedVersionName: String
+    ): UpdateCheckResult? {
+        val url = "https://github.com/$owner/$repo/releases/latest"
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "PathTrace/$installedVersionName (Android)")
+            .build()
+
+        return runCatching {
+            noRedirectClient.newCall(request).execute().use { response ->
+                if (response.code !in 300..399) return null
+                val tagName = parseTagFromLocationHeader(response.header("Location")) ?: return null
+                val remoteVersionName = tagName.removePrefix("v").removePrefix("V")
+                val chosenAsset = pickBestAsset(
+                    buildFallbackAssets(owner, repo, tagName),
+                    Build.SUPPORTED_ABIS
+                ) ?: return null
+
+                if (isNewer(installedVersionCode, installedVersionName, null, remoteVersionName)) {
+                    UpdateCheckResult.UpdateAvailable(
+                        UpdateInfo(
+                            tagName = tagName,
+                            versionName = remoteVersionName,
+                            versionCode = null,
+                            releaseNotes = "Latest release from GitHub ($tagName).",
+                            publishedAt = "",
+                            asset = chosenAsset
+                        )
+                    )
+                } else {
+                    UpdateCheckResult.UpToDate(installedVersionName)
+                }
+            }
+        }.getOrNull()
+    }
+
+    private fun checkViaGitHubApi(
+        owner: String,
+        repo: String,
+        githubToken: String,
+        installedVersionCode: Int,
+        installedVersionName: String
+    ): UpdateCheckResult {
         val url = "https://api.github.com/repos/$owner/$repo/releases/latest"
         val requestBuilder = Request.Builder()
             .url(url)
@@ -124,32 +306,31 @@ object AppUpdater {
             .header("User-Agent", "PathTrace/$installedVersionName (Android)")
             .header("X-GitHub-Api-Version", "2022-11-28")
 
-        val trimmedToken = githubToken.trim()
-        if (trimmedToken.isNotEmpty()) {
-            requestBuilder.header("Authorization", "Bearer $trimmedToken")
+        if (githubToken.isNotEmpty()) {
+            requestBuilder.header("Authorization", "Bearer $githubToken")
         }
 
-        try {
+        return try {
             client.newCall(requestBuilder.build()).execute().use { response ->
                 when (response.code) {
-                    404 -> return@withContext UpdateCheckResult.Error(
+                    404 -> return UpdateCheckResult.Error(
                         "No published release found yet. If the GitHub repo is Private, make it Public or add a read-only GitHub token in Settings."
                     )
-                    401 -> return@withContext UpdateCheckResult.Error(
+                    401 -> return UpdateCheckResult.Error(
                         "GitHub token is invalid or expired. Update it in Settings."
                     )
-                    403 -> return@withContext UpdateCheckResult.Error(
-                        "GitHub access denied or rate limit reached. Try again later or add a token."
+                    403 -> return UpdateCheckResult.Error(
+                        "GitHub API rate limit reached on this network. Please retry in a moment or add a token in Settings."
                     )
                 }
                 if (!response.isSuccessful) {
-                    return@withContext UpdateCheckResult.Error("GitHub returned HTTP ${response.code}")
+                    return UpdateCheckResult.Error("GitHub returned HTTP ${response.code}")
                 }
 
                 val body = response.body?.string().orEmpty()
                 val json = JSONObject(body)
                 val tagName = json.optString("tag_name").ifBlank {
-                    return@withContext UpdateCheckResult.Error("Latest release is missing a tag name.")
+                    return UpdateCheckResult.Error("Latest release is missing a tag name.")
                 }
                 val remoteVersionName = tagName.removePrefix("v").removePrefix("V")
                 val rawBody = json.optString("body")
@@ -172,9 +353,9 @@ object AppUpdater {
                 }
 
                 val chosenAsset = pickBestAsset(assets, Build.SUPPORTED_ABIS)
-                    ?: return@withContext UpdateCheckResult.Error("Latest release has no APK file attached.")
+                    ?: return UpdateCheckResult.Error("Latest release has no APK file attached.")
 
-                return@withContext if (isNewer(installedVersionCode, installedVersionName, remoteVersionCode, remoteVersionName)) {
+                if (isNewer(installedVersionCode, installedVersionName, remoteVersionCode, remoteVersionName)) {
                     UpdateCheckResult.UpdateAvailable(
                         UpdateInfo(
                             tagName = tagName,
@@ -221,7 +402,6 @@ object AppUpdater {
         }
 
         val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-        // Clean up any previous cached update APKs
         updatesDir.listFiles()?.forEach { it.delete() }
         val targetFile = File(updatesDir, "pathtrace-${release.versionName}.apk")
 
@@ -256,7 +436,6 @@ object AppUpdater {
                 }
             }
 
-            // Sanity check APK header (ZIP magic bytes: 'P', 'K')
             if (targetFile.length() < 100_000L || !hasZipMagicBytes(targetFile)) {
                 targetFile.delete()
                 return@withContext DownloadResult.Error("Downloaded file is not a valid APK.")
