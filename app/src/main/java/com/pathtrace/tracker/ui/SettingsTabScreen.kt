@@ -14,30 +14,37 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.pathtrace.tracker.BuildConfig
 import com.pathtrace.tracker.data.EnginePreference
 import com.pathtrace.tracker.data.TrackingPreset
 import com.pathtrace.tracker.util.PermissionHelper
@@ -47,8 +54,11 @@ import com.pathtrace.tracker.util.PermissionHelper
 fun SettingsTabScreen(viewModel: MainViewModel) {
     val context = LocalContext.current
     val config by viewModel.config.collectAsStateWithLifecycle()
+    val updater by viewModel.updaterState.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
     var refreshTick by remember { mutableIntStateOf(0) }
+    var showTokenBox by remember { mutableStateOf(false) }
+    var tokenInput by remember(updater.githubToken) { mutableStateOf(updater.githubToken) }
 
     // Re-check permissions & battery state whenever user returns from Android Settings
     DisposableEffect(lifecycleOwner) {
@@ -85,6 +95,142 @@ fun SettingsTabScreen(viewModel: MainViewModel) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+
+        // App Updates (GitHub Releases one-click self-update)
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = if (updater.availableUpdate != null) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                } else {
+                    MaterialTheme.colorScheme.surface
+                }
+            )
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = "App Updates",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Installed: v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    TextButton(onClick = { showTokenBox = !showTokenBox }) {
+                        Text(if (showTokenBox) "Hide Token" else "Private Repo")
+                    }
+                }
+
+                updater.availableUpdate?.let { release ->
+                    val sizeMb = release.asset.sizeBytes / (1024.0 * 1024.0)
+                    Text(
+                        text = "New version ${release.tagName} (${String.format("%.1f", sizeMb)} MB • ${release.asset.name})",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    if (release.releaseNotes.isNotBlank()) {
+                        Text(
+                            text = release.releaseNotes,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                if (updater.isDownloading) {
+                    LinearProgressIndicator(
+                        progress = { updater.downloadProgress },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "Downloading... ${(updater.downloadProgress * 100).toInt()}%",
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+
+                updater.statusText?.let { msg ->
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                updater.errorText?.let { err ->
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        enabled = !updater.isChecking && !updater.isDownloading,
+                        onClick = { viewModel.checkForUpdate(silent = false) }
+                    ) {
+                        Text(if (updater.isChecking) "Checking..." else "Check for Update")
+                    }
+                    if (updater.availableUpdate != null) {
+                        Button(
+                            enabled = !updater.isDownloading,
+                            onClick = {
+                                if (updater.pendingInstallApk != null) {
+                                    viewModel.retryPendingInstall(context)
+                                } else {
+                                    viewModel.startUpdateDownload(context)
+                                }
+                            }
+                        ) {
+                            Text(
+                                when {
+                                    updater.isDownloading -> "Downloading..."
+                                    updater.pendingInstallApk != null -> "Install Update"
+                                    else -> "Update Now"
+                                }
+                            )
+                        }
+                    }
+                }
+
+                if (showTokenBox) {
+                    OutlinedTextField(
+                        value = tokenInput,
+                        onValueChange = { tokenInput = it },
+                        label = { Text("GitHub read-only token (optional)") },
+                        placeholder = { Text("Only needed if repo stays Private") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { viewModel.saveGitHubToken(tokenInput) }) {
+                            Text("Save Token")
+                        }
+                        if (updater.githubToken.isNotBlank()) {
+                            TextButton(onClick = {
+                                tokenInput = ""
+                                viewModel.saveGitHubToken("")
+                            }) {
+                                Text("Clear")
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Preset selector

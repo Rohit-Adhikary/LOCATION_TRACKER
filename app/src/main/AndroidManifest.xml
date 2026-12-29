@@ -21,6 +21,9 @@
     <!-- Keep CPU awake briefly while persisting fixes in background -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
+    <!-- In-app self-update via GitHub Releases -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <uses-feature
         android:name="android.hardware.location.gps"
         android:required="false" />

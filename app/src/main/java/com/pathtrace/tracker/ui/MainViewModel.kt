@@ -16,6 +16,11 @@ import com.pathtrace.tracker.tracking.TrackingRuntimeState
 import com.pathtrace.tracker.tracking.LocationSourceFactory
 import com.pathtrace.tracker.tracking.LocationTrackingService
 import com.pathtrace.tracker.tracking.TrackingStateHolder
+import com.pathtrace.tracker.updater.AppUpdater
+import com.pathtrace.tracker.updater.DownloadResult
+import com.pathtrace.tracker.updater.UpdateCheckResult
+import com.pathtrace.tracker.updater.UpdateInfo
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,6 +39,19 @@ enum class AppTab(val label: String) {
     HISTORY("History"),
     SETTINGS("Settings")
 }
+
+data class UpdaterUiState(
+    val isChecking: Boolean = false,
+    val isDownloading: Boolean = false,
+    val downloadProgress: Float = 0f,
+    val availableUpdate: UpdateInfo? = null,
+    val pendingInstallApk: File? = null,
+    val statusText: String? = null,
+    val errorText: String? = null,
+    val githubToken: String = "",
+    val needsInstallPermission: Boolean = false,
+    val bannerDismissed: Boolean = false
+)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -93,6 +111,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    private val _updaterState = MutableStateFlow(
+        UpdaterUiState(githubToken = preferences.getGitHubToken())
+    )
+    val updaterState: StateFlow<UpdaterUiState> = _updaterState.asStateFlow()
+
+    init {
+        checkForUpdate(silent = true)
+    }
 
     fun selectTab(tab: AppTab) {
         _selectedTab.value = tab
@@ -184,5 +211,136 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearStatusMessage() {
         _statusMessage.value = null
+    }
+
+    fun checkForUpdate(silent: Boolean = false) {
+        if (_updaterState.value.isChecking || _updaterState.value.isDownloading) return
+        viewModelScope.launch {
+            _updaterState.value = _updaterState.value.copy(
+                isChecking = true,
+                errorText = if (silent) _updaterState.value.errorText else null,
+                statusText = if (silent) _updaterState.value.statusText else "Checking GitHub releases..."
+            )
+            when (val result = AppUpdater.checkForUpdate(githubToken = _updaterState.value.githubToken)) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    _updaterState.value = _updaterState.value.copy(
+                        isChecking = false,
+                        availableUpdate = result.info,
+                        bannerDismissed = false,
+                        statusText = "New version ${result.info.tagName} available",
+                        errorText = null
+                    )
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    _updaterState.value = _updaterState.value.copy(
+                        isChecking = false,
+                        availableUpdate = null,
+                        statusText = if (silent) null else "You're up to date (${result.currentVersion})",
+                        errorText = null
+                    )
+                }
+                is UpdateCheckResult.Error -> {
+                    _updaterState.value = _updaterState.value.copy(
+                        isChecking = false,
+                        statusText = null,
+                        errorText = if (silent) null else result.message
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissUpdateBanner() {
+        _updaterState.value = _updaterState.value.copy(bannerDismissed = true)
+    }
+
+    fun saveGitHubToken(token: String) {
+        preferences.setGitHubToken(token)
+        _updaterState.value = _updaterState.value.copy(
+            githubToken = token.trim(),
+            errorText = null,
+            statusText = if (token.isBlank()) "Token cleared (using public repo mode)" else "Token saved locally on device"
+        )
+    }
+
+    fun startUpdateDownload(context: Context) {
+        val release = _updaterState.value.availableUpdate ?: return
+        if (_updaterState.value.isDownloading) return
+
+        val existing = _updaterState.value.pendingInstallApk
+        if (existing != null && existing.exists() && existing.name.contains(release.versionName)) {
+            installApkOrRequestPermission(context, existing)
+            return
+        }
+
+        viewModelScope.launch {
+            _updaterState.value = _updaterState.value.copy(
+                isDownloading = true,
+                downloadProgress = 0f,
+                errorText = null,
+                needsInstallPermission = false,
+                statusText = "Downloading ${release.asset.name}..."
+            )
+            when (
+                val result = AppUpdater.downloadApk(
+                    context = app,
+                    release = release,
+                    githubToken = _updaterState.value.githubToken,
+                    onProgress = { progress ->
+                        _updaterState.value = _updaterState.value.copy(downloadProgress = progress)
+                    }
+                )
+            ) {
+                is DownloadResult.ReadyToInstall -> {
+                    _updaterState.value = _updaterState.value.copy(
+                        isDownloading = false,
+                        downloadProgress = 1f,
+                        pendingInstallApk = result.apkFile,
+                        statusText = "Downloaded! Opening installer..."
+                    )
+                    installApkOrRequestPermission(context, result.apkFile)
+                }
+                is DownloadResult.Error -> {
+                    _updaterState.value = _updaterState.value.copy(
+                        isDownloading = false,
+                        downloadProgress = 0f,
+                        statusText = null,
+                        errorText = result.message
+                    )
+                }
+            }
+        }
+    }
+
+    fun retryPendingInstall(context: Context) {
+        val apk = _updaterState.value.pendingInstallApk ?: return
+        if (!apk.exists()) {
+            _updaterState.value = _updaterState.value.copy(pendingInstallApk = null, needsInstallPermission = false)
+            startUpdateDownload(context)
+            return
+        }
+        installApkOrRequestPermission(context, apk)
+    }
+
+    private fun installApkOrRequestPermission(context: Context, apkFile: File) {
+        if (!AppUpdater.canInstallPackages(context)) {
+            _updaterState.value = _updaterState.value.copy(
+                needsInstallPermission = true,
+                statusText = "Allow 'Install unknown apps' for PathTrace, then tap Install Update."
+            )
+            runCatching { AppUpdater.openInstallUnknownAppsSettings(context) }
+            return
+        }
+        _updaterState.value = _updaterState.value.copy(
+            needsInstallPermission = false,
+            statusText = "Installer opened — confirm Update on your phone."
+        )
+        runCatching {
+            AppUpdater.launchInstaller(context, apkFile)
+        }.onFailure { err ->
+            _updaterState.value = _updaterState.value.copy(
+                errorText = "Could not open installer: ${err.localizedMessage ?: "unknown error"}"
+            )
+        }
     }
 }

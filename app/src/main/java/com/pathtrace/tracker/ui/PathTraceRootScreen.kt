@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -24,6 +26,7 @@ import com.pathtrace.tracker.R
 fun PathTraceRootScreen(viewModel: MainViewModel) {
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
+    val updater by viewModel.updaterState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(statusMessage) {
@@ -47,7 +50,15 @@ fun PathTraceRootScreen(viewModel: MainViewModel) {
                     NavigationBarItem(
                         selected = selectedTab == tab,
                         onClick = { viewModel.selectTab(tab) },
-                        icon = { Icon(painter = painterResource(iconRes), contentDescription = tab.label) },
+                        icon = {
+                            if (tab == AppTab.SETTINGS && updater.availableUpdate != null) {
+                                BadgedBox(badge = { Badge() }) {
+                                    Icon(painter = painterResource(iconRes), contentDescription = tab.label)
+                                }
+                            } else {
+                                Icon(painter = painterResource(iconRes), contentDescription = tab.label)
+                            }
+                        },
                         label = { Text(tab.label) }
                     )
                 }

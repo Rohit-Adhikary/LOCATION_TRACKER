@@ -1,9 +1,38 @@
+import java.io.File
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
 }
+
+val localSigningFile = File(System.getProperty("user.home"), ".pathtrace/signing.properties")
+val localSigningProps = Properties().apply {
+    if (localSigningFile.exists()) {
+        localSigningFile.inputStream().use { load(it) }
+    }
+}
+
+val releaseStorePath: String? =
+    System.getenv("ANDROID_KEYSTORE_PATH") ?: localSigningProps.getProperty("storeFile")
+val releaseStorePassword: String? =
+    System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: localSigningProps.getProperty("storePassword")
+val releaseKeyAlias: String? =
+    System.getenv("ANDROID_KEY_ALIAS") ?: localSigningProps.getProperty("keyAlias")
+val releaseKeyPassword: String? =
+    System.getenv("ANDROID_KEY_PASSWORD") ?: localSigningProps.getProperty("keyPassword")
+
+val hasReleaseSigning = !releaseStorePath.isNullOrBlank() &&
+    File(releaseStorePath).exists() &&
+    !releaseStorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank()
+
+val appVersionCode: Int = (project.findProperty("appVersionCode") as? String)?.toIntOrNull() ?: 100
+val appVersionName: String = (project.findProperty("appVersionName") as? String)
+    ?.takeIf { it.isNotBlank() } ?: "1.0.0"
 
 android {
     namespace = "com.pathtrace.tracker"
@@ -13,10 +42,33 @@ android {
         applicationId = "com.pathtrace.tracker"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
+
+        buildConfigField("String", "GITHUB_OWNER", "\"Rohit-Adhikary\"")
+        buildConfigField("String", "GITHUB_REPO", "\"LOCATION_TRACKER\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = File(releaseStorePath!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = true
+        }
     }
 
     buildTypes {
@@ -26,6 +78,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

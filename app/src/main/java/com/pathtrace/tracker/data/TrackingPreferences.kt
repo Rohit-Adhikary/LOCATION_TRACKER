@@ -116,6 +116,12 @@ class TrackingPreferences(context: Context) {
         updateConfig(_config.value.copy(enginePreference = engine))
     }
 
+    fun getGitHubToken(): String = prefs.getString(KEY_GITHUB_TOKEN, "")?.trim().orEmpty()
+
+    fun setGitHubToken(token: String) {
+        prefs.edit().putString(KEY_GITHUB_TOKEN, token.trim()).apply()
+    }
+
     private fun updateConfig(config: TrackingConfig) {
         prefs.edit()
             .putString(KEY_PRESET, config.preset.name)
@@ -134,5 +140,6 @@ class TrackingPreferences(context: Context) {
         private const val KEY_MIN_INTERVAL = "min_interval_ms"
         private const val KEY_MAX_ACC = "max_accuracy_m"
         private const val KEY_ENGINE = "engine_pref"
+        private const val KEY_GITHUB_TOKEN = "github_token"
     }
 }

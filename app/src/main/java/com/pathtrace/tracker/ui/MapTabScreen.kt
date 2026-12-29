@@ -102,6 +102,7 @@ fun MapTabScreen(viewModel: MainViewModel) {
     val viewedSessionId by viewModel.viewedSessionId.collectAsStateWithLifecycle()
     val effectiveSession by viewModel.effectiveSession.collectAsStateWithLifecycle()
     val points by viewModel.effectivePoints.collectAsStateWithLifecycle()
+    val updater by viewModel.updaterState.collectAsStateWithLifecycle()
 
     var mapInstance by remember { mutableStateOf<MapLibreMap?>(null) }
     var styleReady by remember { mutableStateOf(false) }
@@ -398,6 +399,51 @@ fun MapTabScreen(viewModel: MainViewModel) {
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.error
                         )
+                    }
+                }
+            }
+
+            if (updater.availableUpdate != null && !updater.bannerDismissed) {
+                val release = updater.availableUpdate!!
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.96f),
+                    shadowElevation = 3.dp
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (updater.isDownloading) {
+                                "Downloading ${release.tagName} (${(updater.downloadProgress * 100).toInt()}%)..."
+                            } else {
+                                "Update ${release.tagName} available"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (!updater.isDownloading) {
+                            TextButton(onClick = { viewModel.dismissUpdateBanner() }) {
+                                Text("Later")
+                            }
+                            Button(
+                                onClick = {
+                                    if (updater.needsInstallPermission) {
+                                        viewModel.retryPendingInstall(context)
+                                    } else {
+                                        viewModel.startUpdateDownload(context)
+                                    }
+                                }
+                            ) {
+                                Text(if (updater.needsInstallPermission) "Install" else "Update")
+                            }
+                        }
                     }
                 }
             }
