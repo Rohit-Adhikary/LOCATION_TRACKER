@@ -95,6 +95,67 @@ sealed class TimelineEntry(val sortTimeMs: Long) {
 
 object TravelAnalytics {
 
+    private val dayPalette = listOf(
+        "#0D9488", // Teal
+        "#8B5CF6", // Violet
+        "#F97316", // Orange
+        "#0284C7", // Sky Blue
+        "#10B981", // Emerald
+        "#E11D48", // Rose
+        "#EAB308", // Amber Gold
+        "#6366F1"  // Indigo
+    )
+
+    /**
+     * Returns a stable vibrant hex color for a given yyyy-MM-dd day key so each day's
+     * path signature stands out on the map.
+     */
+    fun dayColorHex(dateKey: String): String {
+        val hash = dateKey.hashCode().let { if (it == Int.MIN_VALUE) 0 else kotlin.math.abs(it) }
+        return dayPalette[hash % dayPalette.size]
+    }
+
+    fun dayBoundsUtcMs(dateKey: String, timeZone: TimeZone = TimeZone.getDefault()): Pair<Long, Long> {
+        val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { this.timeZone = timeZone }
+        val cal = Calendar.getInstance(timeZone)
+        cal.time = sdf.parse(dateKey) ?: Date()
+        cal.set(Calendar.HOUR_OF_DAY, 0)
+        cal.set(Calendar.MINUTE, 0)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        val start = cal.timeInMillis
+        cal.add(Calendar.DAY_OF_YEAR, 1)
+        return start to cal.timeInMillis
+    }
+
+    fun overlapDurationForDay(
+        startMs: Long,
+        endMs: Long,
+        dateKey: String,
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): Long {
+        if (endMs <= startMs) return 0L
+        val (dayStart, dayEnd) = dayBoundsUtcMs(dateKey, timeZone)
+        val clampedStart = maxOf(startMs, dayStart)
+        val clampedEnd = minOf(endMs, dayEnd)
+        return (clampedEnd - clampedStart).coerceAtLeast(0L)
+    }
+
+    fun listAllRecordedDateKeys(
+        sessions: List<TrackingSessionEntity>,
+        stays: List<DerivedStay>,
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): List<String> {
+        val keys = linkedSetOf<String>()
+        keys.add(dateKeyOf(System.currentTimeMillis(), timeZone))
+        sessions.forEach { keys.add(dateKeyOf(it.startTimeUtcMs, timeZone)) }
+        stays.forEach {
+            keys.add(dateKeyOf(it.arrivedAtUtcMs, timeZone))
+            keys.add(dateKeyOf(it.departedAtUtcMs, timeZone))
+        }
+        return keys.sortedDescending()
+    }
+
     fun dateKeyOf(epochMs: Long, timeZone: TimeZone = TimeZone.getDefault()): String {
         val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
         sdf.timeZone = timeZone
@@ -250,14 +311,21 @@ object TravelAnalytics {
     }
 
     /**
-     * Combines persisted live stay episodes with retroactive stays for older sessions that lack stay rows.
+     * Combines persisted live stay episodes (deduplicating repeated snapshots that share
+     * the same sessionId + arrivedAtUtcMs by keeping the longest duration) with retroactive
+     * stays for older sessions that lack stay rows.
      */
     fun combineStays(
         persistedStays: List<StayEpisodeEntity>,
         allPoints: List<LocationPointEntity>
     ): List<DerivedStay> {
-        val persistedSessionIds = persistedStays.mapNotNull { it.sessionId }.toSet()
-        val combined = persistedStays.map {
+        val dedupedPersisted = persistedStays
+            .groupBy { "${it.sessionId ?: "gap"}-${it.arrivedAtUtcMs}" }
+            .values
+            .mapNotNull { group -> group.maxByOrNull { maxOf(it.durationMs, (it.departedAtUtcMs - it.arrivedAtUtcMs).coerceAtLeast(0L)) } }
+
+        val persistedSessionIds = dedupedPersisted.mapNotNull { it.sessionId }.toSet()
+        val combined = dedupedPersisted.map {
             DerivedStay(
                 sessionId = it.sessionId,
                 centerLat = it.centerLat,
@@ -312,8 +380,7 @@ object TravelAnalytics {
 
         for (stay in stays.sortedBy { it.arrivedAtUtcMs }) {
             val matchedPlace = matchPlace(stay.centerLat, stay.centerLon, savedPlaces)
-            val stayDate = dateKeyOf(stay.arrivedAtUtcMs, timeZone)
-            val dayMs = if (stayDate == selectedDateKey) stay.durationMs else 0L
+            val dayMs = overlapDurationForDay(stay.arrivedAtUtcMs, stay.departedAtUtcMs, selectedDateKey, timeZone)
 
             val bucket = if (matchedPlace != null) {
                 buckets.find { it.savedPlace?.id == matchedPlace.id }
@@ -381,17 +448,19 @@ object TravelAnalytics {
         val fullFmt = SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).apply { this.timeZone = timeZone }
 
         val sessionsByDate = sessions.groupBy { dateKeyOf(it.startTimeUtcMs, timeZone) }
-        val staysByDate = stays.groupBy { dateKeyOf(it.arrivedAtUtcMs, timeZone) }
 
         return ((daysCount - 1) downTo 0).map { offset ->
             val key = shiftDateKey(endDateKey, -offset, timeZone)
             val parsedDate = dayParser.parse(key) ?: Date()
             val daySessions = sessionsByDate[key].orEmpty()
-            val dayStays = staysByDate[key].orEmpty()
+            val overlappingStays = stays.mapNotNull { st ->
+                val ov = overlapDurationForDay(st.arrivedAtUtcMs, st.departedAtUtcMs, key, timeZone)
+                if (ov > 0L) ov else null
+            }
 
             var distance = 0.0
             var movingMs = 0L
-            var stoppedMsFromStays = dayStays.sumOf { it.durationMs }
+            val stoppedMsFromStays = overlappingStays.sum()
             var stoppedMsFromSessions = 0L
             var maxSpeed = 0f
             var pointCount = 0
@@ -415,7 +484,7 @@ object TravelAnalytics {
                 movingDurationMs = movingMs,
                 stoppedDurationMs = maxOf(stoppedMsFromStays, stoppedMsFromSessions),
                 sessionCount = daySessions.size,
-                stayCount = dayStays.size,
+                stayCount = overlappingStays.size,
                 maxSpeedMps = maxSpeed,
                 pointCount = pointCount,
                 cachedHitCount = cachedHits
@@ -455,8 +524,10 @@ object TravelAnalytics {
             }
         }
 
+        val (dayStart, dayEnd) = dayBoundsUtcMs(dateKey, timeZone)
         for (stay in stays) {
-            if (dateKeyOf(stay.arrivedAtUtcMs, timeZone) == dateKey) {
+            val overlapMs = overlapDurationForDay(stay.arrivedAtUtcMs, stay.departedAtUtcMs, dateKey, timeZone)
+            if (overlapMs > 0L) {
                 val saved = matchPlace(stay.centerLat, stay.centerLon, savedPlaces)
                 val fallbackAgg = placeAggregates.minByOrNull {
                     GeoMath.distanceMeters(it.centerLat, it.centerLon, stay.centerLat, stay.centerLon)
@@ -469,9 +540,9 @@ object TravelAnalytics {
                         savedPlaceId = saved?.id,
                         centerLat = stay.centerLat,
                         centerLon = stay.centerLon,
-                        arrivedAtUtcMs = stay.arrivedAtUtcMs,
-                        departedAtUtcMs = stay.departedAtUtcMs,
-                        durationMs = stay.durationMs
+                        arrivedAtUtcMs = maxOf(stay.arrivedAtUtcMs, dayStart),
+                        departedAtUtcMs = minOf(stay.departedAtUtcMs, dayEnd),
+                        durationMs = overlapMs
                     )
                 )
             }

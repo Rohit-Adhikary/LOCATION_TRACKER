@@ -1,11 +1,14 @@
 package com.pathtrace.tracker.ui
 
+import android.graphics.Color as AndroidColor
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,10 +35,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -68,9 +74,19 @@ fun InsightsTabScreen(viewModel: MainViewModel) {
     val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
     val unsyncedCount by viewModel.unsyncedPointCount.collectAsStateWithLifecycle()
     val cloudRollup by viewModel.cloudRollupState.collectAsStateWithLifecycle()
+    val stoppedAnchor by viewModel.stoppedAnchor.collectAsStateWithLifecycle()
+    val runtime by viewModel.trackingState.collectAsStateWithLifecycle()
 
     var placeToName by remember { mutableStateOf<PlaceVisitAggregate?>(null) }
     var placeNameInput by remember { mutableStateOf("") }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(stoppedAnchor, runtime.isTracking) {
+        while (!runtime.isTracking && stoppedAnchor != null) {
+            nowMs = System.currentTimeMillis()
+            delay(5_000L)
+        }
+    }
 
     val selected = state.selectedSummary
     val todayKey = TravelAnalytics.dateKeyOf(System.currentTimeMillis())
@@ -164,15 +180,118 @@ fun InsightsTabScreen(viewModel: MainViewModel) {
             }
         }
 
+        // Horizontal scrollable strip of ALL recorded days (tap any day -> inspect, or open on Map!)
+        if (state.recordedDateKeys.isNotEmpty()) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    state.recordedDateKeys.forEach { dayKey ->
+                        val isSelected = dayKey == state.selectedDateKey
+                        val dotColor = Color(AndroidColor.parseColor(TravelAnalytics.dayColorHex(dayKey)))
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (isSelected) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSelected) dotColor else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                            ),
+                            modifier = Modifier.clickable { viewModel.setInsightsDate(dayKey) }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(modifier = Modifier.size(8.dp).background(dotColor, CircleShape))
+                                Text(
+                                    text = TravelAnalytics.prettyDateLabel(dayKey),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isSelected) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Live Paused Anchor Stay Banner (counts stay time automatically while stopped!)
+        if (!runtime.isTracking && stoppedAnchor != null) {
+            val anchor = stoppedAnchor!!
+            val pausedMs = (nowMs - anchor.stoppedAtUtcMs).coerceAtLeast(0L)
+            item {
+                GlassCard(
+                    cornerRadius = 18.dp,
+                    elevation = 1.dp,
+                    borderColor = BrandColors.Amber.copy(alpha = 0.45f),
+                    modifier = Modifier.clickable {
+                        viewModel.focusLocationOnMap(anchor.latitude, anchor.longitude, "Last Stop")
+                    }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Paused at Last Stop",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = BrandColors.Amber
+                            )
+                            Text(
+                                text = "Stopped since ${Formatters.formatTimeOnlyLocal(anchor.stoppedAtUtcMs)} • Auto-added when you Start again",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = Formatters.formatDuration(pausedMs),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = BrandColors.Amber
+                        )
+                    }
+                }
+            }
+        }
+
         // Vibrant Gradient Hero Card
         item {
             GradientHeroCard {
-                Text(
-                    text = "${TravelAnalytics.prettyDateLabel(state.selectedDateKey).uppercase()} DISTANCE",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.8f),
-                    fontWeight = FontWeight.Bold
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${TravelAnalytics.prettyDateLabel(state.selectedDateKey).uppercase()} DISTANCE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.8f),
+                        fontWeight = FontWeight.Bold
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color.White.copy(alpha = 0.2f),
+                        modifier = Modifier.clickable { viewModel.viewDayOnMap(state.selectedDateKey) }
+                    ) {
+                        Text(
+                            text = "View Day on Map ›",
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                    }
+                }
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = Formatters.formatDistance(selected?.totalDistanceMeters ?: 0.0),

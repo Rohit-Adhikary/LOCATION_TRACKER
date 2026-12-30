@@ -70,6 +70,18 @@ data class TrackingConfig(
     val enginePreference: EnginePreference = EnginePreference.AUTO
 )
 
+/**
+ * Remembers the exact coordinate & timestamp where the user last stopped tracking,
+ * so the map marker stays stable there and the elapsed paused time is automatically
+ * recorded as a stay episode when tracking resumes.
+ */
+data class StoppedAnchor(
+    val latitude: Double,
+    val longitude: Double,
+    val stoppedAtUtcMs: Long,
+    val sessionId: Long? = null
+)
+
 data class SupabaseSession(
     val accessToken: String = "",
     val refreshToken: String = "",
@@ -95,6 +107,39 @@ class TrackingPreferences(context: Context) {
 
     private val _themeMode = MutableStateFlow(loadThemeMode())
     val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
+
+    private val _stoppedAnchor = MutableStateFlow(loadStoppedAnchor())
+    val stoppedAnchor: StateFlow<StoppedAnchor?> = _stoppedAnchor.asStateFlow()
+
+    private fun loadStoppedAnchor(): StoppedAnchor? {
+        val stoppedAt = prefs.getLong(KEY_STOP_AT_MS, 0L)
+        if (stoppedAt <= 0L) return null
+        val lat = java.lang.Double.longBitsToDouble(prefs.getLong(KEY_STOP_LAT_BITS, 0L))
+        val lon = java.lang.Double.longBitsToDouble(prefs.getLong(KEY_STOP_LON_BITS, 0L))
+        if (lat == 0.0 && lon == 0.0) return null
+        val sid = prefs.getLong(KEY_STOP_SESSION_ID, -1L).takeIf { it > 0L }
+        return StoppedAnchor(latitude = lat, longitude = lon, stoppedAtUtcMs = stoppedAt, sessionId = sid)
+    }
+
+    fun saveStoppedAnchor(anchor: StoppedAnchor) {
+        prefs.edit()
+            .putLong(KEY_STOP_LAT_BITS, java.lang.Double.doubleToRawLongBits(anchor.latitude))
+            .putLong(KEY_STOP_LON_BITS, java.lang.Double.doubleToRawLongBits(anchor.longitude))
+            .putLong(KEY_STOP_AT_MS, anchor.stoppedAtUtcMs)
+            .putLong(KEY_STOP_SESSION_ID, anchor.sessionId ?: -1L)
+            .apply()
+        _stoppedAnchor.value = anchor
+    }
+
+    fun clearStoppedAnchor() {
+        prefs.edit()
+            .remove(KEY_STOP_LAT_BITS)
+            .remove(KEY_STOP_LON_BITS)
+            .remove(KEY_STOP_AT_MS)
+            .remove(KEY_STOP_SESSION_ID)
+            .apply()
+        _stoppedAnchor.value = null
+    }
 
     private fun loadThemeMode(): ThemeMode {
         val raw = prefs.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.name)
@@ -218,6 +263,10 @@ class TrackingPreferences(context: Context) {
         private const val KEY_ENGINE = "engine_pref"
         private const val KEY_GITHUB_TOKEN = "github_token"
         private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_STOP_LAT_BITS = "stop_lat_bits"
+        private const val KEY_STOP_LON_BITS = "stop_lon_bits"
+        private const val KEY_STOP_AT_MS = "stop_at_ms"
+        private const val KEY_STOP_SESSION_ID = "stop_session_id"
 
         private const val KEY_SB_ACCESS_TOKEN = "sb_access_token"
         private const val KEY_SB_REFRESH_TOKEN = "sb_refresh_token"

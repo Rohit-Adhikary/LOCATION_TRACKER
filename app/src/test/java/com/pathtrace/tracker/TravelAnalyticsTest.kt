@@ -3,6 +3,7 @@ package com.pathtrace.tracker
 import com.pathtrace.tracker.analytics.TravelAnalytics
 import com.pathtrace.tracker.data.db.LocationPointEntity
 import com.pathtrace.tracker.data.db.SavedPlaceEntity
+import com.pathtrace.tracker.data.db.StayEpisodeEntity
 import com.pathtrace.tracker.data.db.TrackingSessionEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -62,5 +63,34 @@ class TravelAnalyticsTest {
         assertEquals(1_500.0, today.totalDistanceMeters, 0.01)
         assertEquals(12, today.cachedHitCount)
         assertEquals(1, today.sessionCount)
+    }
+
+    @Test
+    fun deduplicatesRepeatedStaySnapshotsKeepingLongest() {
+        val arrived = 1_798_632_186_843L
+        val s1 = StayEpisodeEntity(id = 1, sessionId = 2L, centerLat = 23.0, centerLon = 89.8, arrivedAtUtcMs = arrived, departedAtUtcMs = arrived + 180_000L, durationMs = 180_000L)
+        val s2 = StayEpisodeEntity(id = 2, sessionId = 2L, centerLat = 23.0, centerLon = 89.8, arrivedAtUtcMs = arrived, departedAtUtcMs = arrived + 900_000L, durationMs = 900_000L)
+        val combined = TravelAnalytics.combineStays(listOf(s1, s2), emptyList())
+        assertEquals(1, combined.size)
+        assertEquals(900_000L, combined[0].durationMs)
+    }
+
+    @Test
+    fun splitsOvernightStayDurationAcrossBothDays() {
+        // 2026-12-30 23:30:00 Asia/Dhaka (UTC+6) -> 2026-12-31 08:00:00 Asia/Dhaka
+        val (day1Start, day1End) = TravelAnalytics.dayBoundsUtcMs("2026-12-30", tz)
+        val stayStart = day1End - (30 * 60_000L)
+        val stayEnd = day1End + (8 * 3_600_000L)
+        assertTrue(stayStart > day1Start)
+        assertEquals(30 * 60_000L, TravelAnalytics.overlapDurationForDay(stayStart, stayEnd, "2026-12-30", tz))
+        assertEquals(8 * 3_600_000L, TravelAnalytics.overlapDurationForDay(stayStart, stayEnd, "2026-12-31", tz))
+    }
+
+    @Test
+    fun dayColorHexIsStableHex() {
+        val c1 = TravelAnalytics.dayColorHex("2026-12-30")
+        val c2 = TravelAnalytics.dayColorHex("2026-12-30")
+        assertEquals(c1, c2)
+        assertTrue(c1.startsWith("#") && c1.length == 7)
     }
 }

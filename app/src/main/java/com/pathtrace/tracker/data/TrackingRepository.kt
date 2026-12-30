@@ -134,10 +134,21 @@ class TrackingRepository(private val dao: TrackingDao) {
         return if (stay.id == 0L) {
             dao.insertStay(stay.copy(updatedAtUtcMs = System.currentTimeMillis(), isSynced = false))
         } else {
-            dao.updateStay(stay.copy(updatedAtUtcMs = System.currentTimeMillis(), isSynced = false))
+            // Preserve existing remoteId so updates upsert the same cloud row instead of duplicating!
+            val existing = dao.getStayById(stay.id)
+            val stableRemoteId = existing?.remoteId?.takeIf { it.isNotBlank() } ?: stay.remoteId
+            dao.updateStay(
+                stay.copy(
+                    remoteId = stableRemoteId,
+                    updatedAtUtcMs = System.currentTimeMillis(),
+                    isSynced = false
+                )
+            )
             stay.id
         }
     }
+
+    suspend fun getStayById(stayId: Long): StayEpisodeEntity? = dao.getStayById(stayId)
 
     suspend fun assignPlaceToMatchingStays(place: SavedPlaceEntity) {
         val stays = dao.getAllStays()

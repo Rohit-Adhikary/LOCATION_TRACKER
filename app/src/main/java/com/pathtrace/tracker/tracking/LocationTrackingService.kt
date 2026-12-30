@@ -18,8 +18,10 @@ import androidx.core.content.ContextCompat
 import com.pathtrace.tracker.MainActivity
 import com.pathtrace.tracker.PathTraceApp
 import com.pathtrace.tracker.R
+import com.pathtrace.tracker.data.StoppedAnchor
 import com.pathtrace.tracker.data.TrackingConfig
 import com.pathtrace.tracker.data.TrackingRepository
+import java.util.UUID
 import com.pathtrace.tracker.data.db.LocationPointEntity
 import com.pathtrace.tracker.data.db.StayEpisodeEntity
 import com.pathtrace.tracker.util.Formatters
@@ -67,6 +69,7 @@ class LocationTrackingService : Service() {
     private var stayArrivedUtcMs: Long = 0L
     private var staySampleCount: Int = 0
     private var activeStayId: Long = 0L
+    private var activeStayRemoteId: String = UUID.randomUUID().toString()
 
     // Buffered counters flushed only when real data changes or on Stop
     private var totalMovingMs: Long = 0L
@@ -134,13 +137,37 @@ class LocationTrackingService : Service() {
         powerModeFlow.value = PowerMode.MOVING
 
         trackingJob = serviceScope.launch {
+            val now = System.currentTimeMillis()
+            // Convert any stopped gap time (from last Stop -> this Start) into a stay episode
+            // so time spent parked while tracker was off is seamlessly counted at that exact spot!
+            val stoppedAnchor = app.preferences.stoppedAnchor.value
+            if (stoppedAnchor != null) {
+                val gapMs = (now - stoppedAnchor.stoppedAtUtcMs).coerceAtLeast(0L)
+                if (gapMs >= 30_000L) {
+                    val matchedPlaceId = repo.findMatchingPlaceId(stoppedAnchor.latitude, stoppedAnchor.longitude)
+                    repo.createOrUpdateStay(
+                        StayEpisodeEntity(
+                            sessionId = stoppedAnchor.sessionId,
+                            placeId = matchedPlaceId,
+                            centerLat = stoppedAnchor.latitude,
+                            centerLon = stoppedAnchor.longitude,
+                            arrivedAtUtcMs = stoppedAnchor.stoppedAtUtcMs,
+                            departedAtUtcMs = now,
+                            durationMs = gapMs,
+                            sampleCount = 1
+                        )
+                    )
+                    hasUnsyncedChanges = true
+                }
+                app.preferences.clearStoppedAnchor()
+            }
+
             val existing = repo.getActiveSession()
-            val session = existing ?: repo.createSession()
+            val session = existing ?: repo.createSession(now)
             activeSessionId = session.id
             totalMovingMs = session.movingDurationMs
             totalStoppedMs = session.stoppedDurationMs
 
-            val now = System.currentTimeMillis()
             lastEventWallMs = now
 
             val lastEntity = repo.getLastPoint(session.id)
@@ -157,12 +184,20 @@ class LocationTrackingService : Service() {
                     provider = it.provider
                 )
             }
-            lastAcceptedSample?.let {
-                stayAnchorLat = it.latitude
-                stayAnchorLon = it.longitude
+            if (lastAcceptedSample != null) {
+                stayAnchorLat = lastAcceptedSample!!.latitude
+                stayAnchorLon = lastAcceptedSample!!.longitude
+                stayArrivedUtcMs = now
+                staySampleCount = 1
+            } else if (stoppedAnchor != null) {
+                // Keep visual position anchored at the last stopped spot until first fresh GPS fix arrives
+                stayAnchorLat = stoppedAnchor.latitude
+                stayAnchorLon = stoppedAnchor.longitude
                 stayArrivedUtcMs = now
                 staySampleCount = 1
             }
+            activeStayId = 0L
+            activeStayRemoteId = UUID.randomUUID().toString()
 
             val source = LocationSourceFactory.create(this@LocationTrackingService, config.enginePreference)
 
@@ -179,8 +214,8 @@ class LocationTrackingService : Service() {
                     cachedHitCount = session.cachedHitCount,
                     lastAccuracyMeters = lastEntity?.accuracyMeters,
                     lastSpeedMps = lastEntity?.speedMps ?: 0f,
-                    lastLatitude = lastEntity?.latitude,
-                    lastLongitude = lastEntity?.longitude,
+                    lastLatitude = lastEntity?.latitude ?: stoppedAnchor?.latitude,
+                    lastLongitude = lastEntity?.longitude ?: stoppedAnchor?.longitude,
                     lastFixUtcMs = lastEntity?.timestampUtcMs,
                     lastUpdateSource = if (lastEntity != null) "Cached" else "Searching GPS",
                     powerMode = PowerMode.MOVING,
@@ -358,6 +393,7 @@ class LocationTrackingService : Service() {
             stayArrivedUtcMs = nowWall
             staySampleCount = 1
             activeStayId = 0L
+            activeStayRemoteId = UUID.randomUUID().toString()
             return
         }
 
@@ -381,6 +417,7 @@ class LocationTrackingService : Service() {
             stayArrivedUtcMs = nowWall
             staySampleCount = 1
             activeStayId = 0L
+            activeStayRemoteId = UUID.randomUUID().toString()
         }
     }
 
@@ -390,6 +427,7 @@ class LocationTrackingService : Service() {
         val matchedPlaceId = repo.findMatchingPlaceId(stayAnchorLat, stayAnchorLon)
         val entity = StayEpisodeEntity(
             id = activeStayId,
+            remoteId = activeStayRemoteId,
             sessionId = activeSessionId,
             placeId = matchedPlaceId,
             centerLat = stayAnchorLat,
@@ -463,6 +501,19 @@ class LocationTrackingService : Service() {
                 flushCounters(app.repository)
                 if (stayArrivedUtcMs > 0L && (now - stayArrivedUtcMs) >= app.preferences.config.value.minStayDurationMs) {
                     persistActiveStay(app.repository, now)
+                }
+                // Persist exact stop anchor so marker stays stable & gap stay time keeps accumulating!
+                val stopLat = lastAcceptedSample?.latitude ?: app.repository.getLastPoint(sessionId)?.latitude
+                val stopLon = lastAcceptedSample?.longitude ?: app.repository.getLastPoint(sessionId)?.longitude
+                if (stopLat != null && stopLon != null) {
+                    app.preferences.saveStoppedAnchor(
+                        StoppedAnchor(
+                            latitude = stopLat,
+                            longitude = stopLon,
+                            stoppedAtUtcMs = now,
+                            sessionId = sessionId
+                        )
+                    )
                 }
                 app.repository.finishSession(sessionId, now)
             } else {

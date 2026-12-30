@@ -11,6 +11,7 @@ import com.pathtrace.tracker.analytics.SessionDetailStats
 import com.pathtrace.tracker.analytics.TimelineEntry
 import com.pathtrace.tracker.analytics.TravelAnalytics
 import com.pathtrace.tracker.data.EnginePreference
+import com.pathtrace.tracker.data.StoppedAnchor
 import com.pathtrace.tracker.data.SupabaseSession
 import com.pathtrace.tracker.data.ThemeMode
 import com.pathtrace.tracker.data.TrackingConfig
@@ -56,6 +57,23 @@ enum class AppTab(val label: String) {
     SETTINGS("Settings")
 }
 
+sealed class MapDisplayMode {
+    data object AllPaths : MapDisplayMode()
+    data class Day(val dateKey: String) : MapDisplayMode()
+    data class SingleSession(val sessionId: Long) : MapDisplayMode()
+}
+
+data class MapRouteSignature(
+    val sessionId: Long,
+    val title: String,
+    val dayKey: String,
+    val colorHex: String,
+    val distanceMeters: Double,
+    val durationMs: Long,
+    val isActive: Boolean,
+    val points: List<LocationPointEntity>
+)
+
 data class FocusPoint(
     val latitude: Double,
     val longitude: Double,
@@ -90,6 +108,7 @@ data class CloudRollupUiState(
 
 data class InsightsUiState(
     val selectedDateKey: String = TravelAnalytics.dateKeyOf(System.currentTimeMillis()),
+    val recordedDateKeys: List<String> = emptyList(),
     val selectedSummary: DailyTravelSummary? = null,
     val weeklySummaries: List<DailyTravelSummary> = emptyList(),
     val placeVisits: List<PlaceVisitAggregate> = emptyList(),
@@ -115,6 +134,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val trackingState: StateFlow<TrackingRuntimeState> = TrackingStateHolder.state
     val config: StateFlow<TrackingConfig> = preferences.config
     val themeMode: StateFlow<ThemeMode> = preferences.themeMode
+    val stoppedAnchor: StateFlow<StoppedAnchor?> = preferences.stoppedAnchor
     val supabaseSession: StateFlow<SupabaseSession> = preferences.supabaseSession
     val syncStatus: StateFlow<SyncStatusState> = syncManager.status
     val unsyncedPointCount: StateFlow<Int> = repository.unsyncedPointCount
@@ -138,31 +158,59 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedDateKey = MutableStateFlow(TravelAnalytics.dateKeyOf(System.currentTimeMillis()))
     val selectedDateKey: StateFlow<String> = _selectedDateKey.asStateFlow()
 
-    private val _viewedSessionId = MutableStateFlow<Long?>(null)
-    val viewedSessionId: StateFlow<Long?> = _viewedSessionId.asStateFlow()
+    // Default to AllPaths so every day's path signature always remains visible on the Map!
+    private val _mapDisplayMode = MutableStateFlow<MapDisplayMode>(MapDisplayMode.AllPaths)
+    val mapDisplayMode: StateFlow<MapDisplayMode> = _mapDisplayMode.asStateFlow()
+
+    private val _cameraFitTrigger = MutableStateFlow(0L)
+    val cameraFitTrigger: StateFlow<Long> = _cameraFitTrigger.asStateFlow()
 
     private val _focusPoint = MutableStateFlow<FocusPoint?>(null)
     val focusPoint: StateFlow<FocusPoint?> = _focusPoint.asStateFlow()
 
-    val effectiveSessionId: StateFlow<Long?> = combine(
-        _viewedSessionId,
-        trackingState,
-        sessions
-    ) { viewed, runtime, allSessions ->
-        viewed ?: runtime.activeSessionId ?: allSessions.firstOrNull()?.id
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    val availableDayKeys: StateFlow<List<String>> = combine(
+        sessions,
+        stayEpisodes,
+        allPoints
+    ) { allSessions, stays, pts ->
+        val combined = TravelAnalytics.combineStays(stays, pts)
+        TravelAnalytics.listAllRecordedDateKeys(allSessions, combined)
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val effectiveSession: StateFlow<TrackingSessionEntity?> = combine(
-        effectiveSessionId,
-        sessions
-    ) { id, allSessions ->
-        if (id == null) null else allSessions.find { it.id == id }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
-
-    val effectivePoints: StateFlow<List<LocationPointEntity>> = effectiveSessionId
-        .flatMapLatest { id ->
-            if (id == null) flowOf(emptyList()) else repository.observePoints(id)
+    val mapRouteSignatures: StateFlow<List<MapRouteSignature>> = combine(
+        _mapDisplayMode,
+        sessions,
+        allPoints
+    ) { mode, allSessions, pts ->
+        val pointsBySession = pts.groupBy { it.sessionId }
+        val filteredSessions = when (mode) {
+            is MapDisplayMode.AllPaths -> allSessions
+            is MapDisplayMode.Day -> allSessions.filter {
+                TravelAnalytics.dateKeyOf(it.startTimeUtcMs) == mode.dateKey
+            }
+            is MapDisplayMode.SingleSession -> allSessions.filter { it.id == mode.sessionId }
         }
+        filteredSessions.mapNotNull { s ->
+            val sessionPts = pointsBySession[s.id].orEmpty()
+                .sortedWith(compareBy({ it.elapsedRealtimeNanos }, { it.timestampUtcMs }, { it.id }))
+            if (sessionPts.isEmpty()) return@mapNotNull null
+            val dayKey = TravelAnalytics.dateKeyOf(s.startTimeUtcMs)
+            val endMs = s.endTimeUtcMs ?: sessionPts.lastOrNull()?.timestampUtcMs ?: s.startTimeUtcMs
+            MapRouteSignature(
+                sessionId = s.id,
+                title = s.title,
+                dayKey = dayKey,
+                colorHex = TravelAnalytics.dayColorHex(dayKey),
+                distanceMeters = s.totalDistanceMeters,
+                durationMs = (endMs - s.startTimeUtcMs).coerceAtLeast(0L),
+                isActive = s.isActive,
+                points = sessionPts
+            )
+        }
+    }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _timelineSession = MutableStateFlow<TrackingSessionEntity?>(null)
@@ -189,6 +237,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         savedPlaces
     ) { dateKey, allSessions, pts, stays, places ->
         val combinedStays = TravelAnalytics.combineStays(stays, pts)
+        val recordedKeys = TravelAnalytics.listAllRecordedDateKeys(allSessions, combinedStays)
         val weekly = TravelAnalytics.buildDailySummaries(allSessions, pts, combinedStays, dateKey, daysCount = 7)
         val selectedSummary = weekly.lastOrNull()
         val placeAgg = TravelAnalytics.aggregatePlaceVisits(combinedStays, places, dateKey)
@@ -205,6 +254,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         InsightsUiState(
             selectedDateKey = dateKey,
+            recordedDateKeys = recordedKeys,
             selectedSummary = selectedSummary,
             weeklySummaries = weekly,
             placeVisits = placeAgg,
@@ -215,7 +265,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             totalAllTimeTrips = allSessions.size
         )
     }
-        .debounce(1_200L)
+        .debounce(600L)
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), InsightsUiState())
 
@@ -251,6 +301,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun resetInsightsToToday() {
         _selectedDateKey.value = TravelAnalytics.dateKeyOf(System.currentTimeMillis())
+    }
+
+    fun showAllPathsOnMap() {
+        _mapDisplayMode.value = MapDisplayMode.AllPaths
+        _cameraFitTrigger.value = System.currentTimeMillis()
+    }
+
+    fun viewDayOnMap(dateKey: String) {
+        _selectedDateKey.value = dateKey
+        _mapDisplayMode.value = MapDisplayMode.Day(dateKey)
+        _cameraFitTrigger.value = System.currentTimeMillis()
+        _selectedTab.value = AppTab.MAP
+    }
+
+    fun viewSessionOnMap(sessionId: Long) {
+        _mapDisplayMode.value = MapDisplayMode.SingleSession(sessionId)
+        _cameraFitTrigger.value = System.currentTimeMillis()
+        _selectedTab.value = AppTab.MAP
     }
 
     fun focusLocationOnMap(lat: Double, lon: Double, label: String) {
@@ -294,21 +362,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startTracking() {
-        _viewedSessionId.value = null
+        _mapDisplayMode.value = MapDisplayMode.AllPaths
         LocationTrackingService.start(app)
     }
 
     fun stopTracking() {
         LocationTrackingService.stop(app)
-    }
-
-    fun viewSessionOnMap(sessionId: Long) {
-        _viewedSessionId.value = sessionId
-        _selectedTab.value = AppTab.MAP
-    }
-
-    fun clearManualSessionSelection() {
-        _viewedSessionId.value = null
     }
 
     fun openTimeline(session: TrackingSessionEntity) {
@@ -331,7 +390,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (trackingState.value.activeSessionId == sessionId) {
                 LocationTrackingService.stop(app)
             }
-            if (_viewedSessionId.value == sessionId) _viewedSessionId.value = null
+            val curMode = _mapDisplayMode.value
+            if (curMode is MapDisplayMode.SingleSession && curMode.sessionId == sessionId) {
+                _mapDisplayMode.value = MapDisplayMode.AllPaths
+            }
             if (_timelineSession.value?.id == sessionId) _timelineSession.value = null
             repository.deleteSession(sessionId)
             _statusMessage.value = "Session deleted"
@@ -412,19 +474,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun syncNowToSupabase() {
-        viewModelScope.launch {
-            syncManager.pushAllUnsynced()
-        }
+        viewModelScope.launch { syncManager.pushAllUnsynced() }
     }
 
     fun restoreFromSupabase() {
         viewModelScope.launch {
-            val res = syncManager.pullFromCloud()
-            res.onSuccess { count ->
-                _statusMessage.value = "Restored/merged $count items from Supabase"
-            }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "Restore failed"
-            }
+            syncManager.pullFromCloud()
+                .onSuccess { count -> _statusMessage.value = "Restored/merged $count items from Supabase" }
+                .onFailure { err -> _statusMessage.value = err.localizedMessage ?: "Restore failed" }
         }
     }
 
@@ -453,43 +510,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             supabaseClient.fetchCloudAnalytics(session.accessToken, days = 30)
-                .onSuccess { summary ->
-                    _cloudRollupState.value = CloudRollupUiState(summary = summary)
-                }
-                .onFailure { err ->
-                    _cloudRollupState.value = CloudRollupUiState(error = err.localizedMessage ?: "Cloud rollup failed")
-                }
+                .onSuccess { summary -> _cloudRollupState.value = CloudRollupUiState(summary = summary) }
+                .onFailure { err -> _cloudRollupState.value = CloudRollupUiState(error = err.localizedMessage ?: "Cloud rollup failed") }
         }
     }
 
     // --- Settings ---
-    fun applyPreset(preset: TrackingPreset) {
-        preferences.applyPreset(preset)
-    }
+    fun applyPreset(preset: TrackingPreset) = preferences.applyPreset(preset)
 
     fun updateCustomConfig(
         minDisplacementMeters: Float = config.value.minDisplacementMeters,
         minIntervalMs: Long = config.value.minIntervalMs,
         maxAccuracyMeters: Float = config.value.maxAccuracyMeters
-    ) {
-        preferences.updateCustom(
-            minDisplacementMeters = minDisplacementMeters,
-            minIntervalMs = minIntervalMs,
-            maxAccuracyMeters = maxAccuracyMeters
-        )
-    }
+    ) = preferences.updateCustom(minDisplacementMeters, minIntervalMs, maxAccuracyMeters)
 
-    fun updateEngine(engine: EnginePreference) {
-        preferences.updateEngine(engine)
-    }
+    fun updateEngine(engine: EnginePreference) = preferences.updateEngine(engine)
 
-    fun setThemeMode(mode: ThemeMode) {
-        preferences.setThemeMode(mode)
-    }
+    fun setThemeMode(mode: ThemeMode) = preferences.setThemeMode(mode)
 
-    fun clearStatusMessage() {
-        _statusMessage.value = null
-    }
+    fun clearStatusMessage() { _statusMessage.value = null }
 
     // --- In-app GitHub Releases Updater ---
     fun checkForUpdate(silent: Boolean = false) {
